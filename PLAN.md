@@ -82,140 +82,168 @@
 
 ---
 
-## 2. ארכיטקטורה וסטאק טכנולוגי
+## 2. ארכיטקטורה וסטאק טכנולוגי (Vercel + Supabase Native)
 
-המטרה היא ארכיטקטורה פשוטה להרצה מקומית או בשרת ביתי/ענן (Docker או הרצה ישירה), אמינה, ומהירה מאוד.
+הפרויקט מתוכנן מראש לפריסה חלקה ב-**Vercel** (אפליקציה + API) וב-**Supabase** (מסד נתונים PostgreSQL בענן), כך שההורים יוכלו להיכנס מכל טלפון או מחשב דרך URL קבוע (וגם לשמור כאפליקציית PWA במסך הבית) בלי צורך להחזיק שרת מקומי דולק.
 
 ```text
-┌───────────────────────────────────────────────────────────────────┐
-│               Frontend: Next.js (App Router) + TS                 │
-│            Tailwind CSS (RTL Hebrew) + PWA Support                │
-│ [חיפוש מוצר] [מבצעים חמים] [רשימת קניות] [סניפים, מועדפים וסנכרון] │
-└───────────────────────────────┬───────────────────────────────────┘
-                                │ REST API + SSE (Sync Progress)
-┌───────────────────────────────▼───────────────────────────────────┐
-│                  Backend: Python 3.11+ / FastAPI                  │
-│  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────┐  │
-│  │ Search & Geo │ │ Hot Promos & │ │ Basket       │ │ Sync     │  │
-│  │ (FTS5)       │ │ Store Prefs  │ │ Optimizer    │ │ Engine   │  │
-│  └──────┬───────┘ └──────┬───────┘ └──────┬───────┘ └────┬─────┘  │
-└─────────┼────────────────┼────────────────┼──────────────┼────────┘
-          │                │                │              │
-          ▼                ▼                ▼              ▼
-┌───────────────────────────────────────────┐  ┌────────────────────┐
-│        SQLite (WAL Mode + FTS5)           │  │ il-supermarket-    │
-│        (או PostgreSQL אופציונלי)          │  │ scraper + parsers  │
-│        data/supermarket.db                │  │ + Nominatim Geocode│
-└───────────────────────────────────────────┘  └────────────────────┘
+┌─────────────────────────────────────────────────────────────────────┐
+│               Vercel Deployment (One Project / vercel.json)         │
+│                                                                     │
+│  ┌───────────────────────────────────────────────────────────────┐  │
+│  │   Service 1: frontend (Next.js App Router + TS + Tailwind)    │  │
+│  │   RTL Hebrew UI + PWA · [חיפוש] [מבצעים] [רשימה] [סנכרון]     │  │
+│  └───────────────────────────────┬───────────────────────────────┘  │
+│                                  │ /api/* (Same-Origin Rewrite)     │
+│  ┌───────────────────────────────▼───────────────────────────────┐  │
+│  │   Service 2: backend (Python 3.11+ / FastAPI on Fluid Compute)│  │
+│  │  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────┐ │  │
+│  │  │ Search & Geo │ │ Hot Promos & │ │ Basket       │ │ Sync │ │  │
+│  │  │ (pg_trgm)    │ │ Store Prefs  │ │ Optimizer    │ │ API  │ │  │
+│  │  └──────┬───────┘ └──────┬───────┘ └──────┬───────┘ └──┬───┘ │  │
+│  └─────────┼────────────────┼────────────────┼────────────┼─────┘  │
+└────────────┼────────────────┼────────────────┼────────────┼────────┘
+             │                │                │            │
+             ▼                ▼                ▼            ▼
+┌──────────────────────────────────────────┐  ┌───────────────────────┐
+│   Supabase PostgreSQL (Cloud DB)         │  │ il-supermarket-scraper│
+│   • pg_trgm GIN index (חיפוש עברי מהיר)  │  │ + lxml streaming (/tmp)│
+│   • RLS מופעל בכל הטבלאות                │  │ + Nominatim Geocoder  │
+│   • Transaction Pooler (port 6543)       │  │ (Per-Chain Serverless)│
+└──────────────────────────────────────────┘  └───────────────────────┘
 ```
 
-### בחירת טכנולוגיות
+### בחירת טכנולוגיות וארכיטקטורת ענן
+- **Hosting & Multi-Service Routing (Vercel):**
+  - שימוש ב-**Vercel Services** (Beta) דרך קובץ `vercel.json` אחד המרכז גם את ה-`frontend` (Next.js) וגם את ה-`backend` (FastAPI Python על **Fluid Compute** — עד 300 שניות כברירת מחדל ב-Hobby ועד 800 שניות ב-Pro, באנדל Python עד 500MB).
+  - ניתוב `/api/(.*)` ל-`backend` וכל השאר ל-`frontend` (אותו דומיין, ללא בעיות CORS).
+  - **אין שימוש ב-Edge Runtime** (`runtime = "edge"` לא בשימוש; Node.js / Python על Fluid Compute בלבד).
+  - **קבצים זמניים בסנכרון:** ב-Vercel מערכת הקבצים של האפליקציה היא Read-Only מלבד `/tmp`. כל הורדות ה-`.gz` / `.xml` מתבצעות ל-`/tmp/dumps/<run_id>/` ונמחקות מיד בסיום עיבוד כל רשת.
 - **Frontend:** Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS, Lucide Icons, פונט עברי `Heebo` / `Assistant` דרך `next/font/google`.
-- **Backend:** Python 3.11+, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy (או `sqlite3` / `aiosqlite` ישירות לביצועי bulk-insert מקסימליים).
-- **Data Ingestion (משיכת נתונים):**
-  - `il-supermarket-scraper` (`OpenIsraeliSupermarkets/israeli-supermarket-scarpers`) להורדת קבצי ה-`.gz` / `.xml` מהפורטלים השונים.
-  - `il-supermarket-parsers` + פרסר `lxml` חסין לשגיאות (streaming `iterparse`) לטיפול בקבצי XML גדולים בלי להעמיס על הזיכרון, עם תמיכה בקידודי `UTF-8` ו-`Windows-1255` ואי-אחידות באותיות תגיות.
-- **Database:**
-  - ברירת מחדל: **SQLite** במצב `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;` עם טבלת חיפוש טקסט מלא **FTS5** (אידיאלי לאפס התקנות חיצוניות וביצועים מעולים למיליוני שורות מקומיות).
-  - מבנה שכבת הגישה לנתונים מופרד כך שניתן לעבור בעתיד ל-PostgreSQL בקלות.
-- **Geocoding (המרת כתובות סניפים לקואורדינטות):**
-  - מכיוון שקבצי `Stores` מהסופרים מכילים כתובת טקסטואלית (עיר + רחוב) ללא `lat/lng`, ייבנה מודול Geocoding עם **Cache קבוע במסד הנתונים** (כל סניף מומר פעם אחת בלבד!).
-  - שימוש ב-OpenStreetMap Nominatim (עם Rate Limit מנומס של בקשה לשנייה) + קובץ גיבוי מובנה של קואורדינטות כל הערים והיישובים בישראל (כך שגם אם כתובת רחוב לא זוהתה, הסניף מקבל מיקום עירוני ולא נעלם מהחיפוש). תמיכה אופציונלית ב-`GOOGLE_MAPS_API_KEY` דרך `.env` לדיוק מרבי.
+- **Backend:** Python 3.11+, FastAPI, Pydantic v2, `psycopg[binary,pool]` (חיבור מהיר ל-Supabase PostgreSQL דרך Transaction Pooler עם `prepare_threshold=None` לעבודה חלקה עם PgBouncer).
+- **Database (Supabase PostgreSQL):**
+  - הרחבת **`pg_trgm`** + אינדקס GIN על שמות מוצרים מנורמלים לחיפוש עברי חלקי ומיידי (`ILIKE` / `similarity`) תוך עשרות מילישניות.
+  - **אבטחה ו-RLS:** הפעלת `ROW LEVEL SECURITY` על כל הטבלאות ב-`public` בהתאם להנחיות Supabase. כל הגישה לדאטה מתבצעת מה-Backend Server-Side (באמצעות `DATABASE_URL` / `SUPABASE_SECRET_KEY`), כך ש-`SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_SECRET_KEY` **לעולם לא נחשפים** לדפדפן.
+  - **ניהול נפח חכם (מותאם גם ל-Supabase Free Tier – 500MB):**
+    - רשימת כל הסניפים בארץ (`stores`) קטנה (~2,000 שורות) ונשמרת במלואה עם קואורדינטות ב-Cache.
+    - מחירים ומבצעים (`store_prices`, `promotions`) נמשכים בברירת המחדל במצב **Smart Radius Sync** (רק לסניפים ברדיוס שהוגדר סביב בית ההורים, למשל 25 ק"מ ≈ 30–80 סניפים ≈ 80–150MB) + ניקוי אוטומטי של מבצעים שפג תוקפם, כך שהמאגר נשאר מהיר וחסכוני מאוד במקום.
+- **סנכרון Serverless-Safe (במקום Background Thread):**
+  - מכיוון ש-Serverless Functions לא שומרות State בזיכרון בין בקשות, כל התקדמות הסנכרון נשמרת בטבלאות `sync_runs` ו-`sync_chain_logs` ב-Supabase.
+  - בלחיצה על **"משוך ועדכן נתונים עכשיו"**, ה-Frontend מפעיל תהליך **Per-Chain Pipeline**:
+    1. `POST /api/sync/init` – פותח `sync_run` חדש ומחזיר את רשימת הרשתות הפעילות.
+    2. לכל רשת פעילה (במקביל 2–3 רשתות או בזו אחר זו): `POST /api/sync/runs/{run_id}/chain/{scraper_key}` – מוריד רק את הרשת הזו ל-`/tmp`, ממיר ומעלה ב-Batch Upsert ל-Supabase, מנקה `/tmp`, ומחזיר סטטוס וסטטיסטיקות (5–30 שניות לרשת — רחוק מאוד ממגבלת ה-300 שניות!).
+    3. `POST /api/sync/runs/{run_id}/complete` – מנקה מבצעים שפג תוקפם ומסמן את הסנכרון כהסתיים.
+  - לתזמון אוטומטי יומי/שעתי ניתן להוסיף **Vercel Schedules** ב-`vercel.json` (מוגן עם `CRON_SECRET`) או Supabase `pg_cron`.
+- **Data Ingestion & Geocoding:**
+  - `il-supermarket-scraper` + פרסר `lxml` Streaming (`iterparse`) חסין לשגיאות קידוד (`UTF-8` / `Windows-1255`) ותגיות שונות בין רשתות.
+  - Geocoding עם OpenStreetMap Nominatim + Cache קבוע בטבלת `stores` ב-Supabase + גיבוי מובנה של קואורדינטות ערים בישראל (`israel_cities.json`) + תמיכה אופציונלית ב-`GOOGLE_MAPS_API_KEY`.
+- **אבטחה משפחתית פשוטה (אופציונלי לפרודקשן ציבורי):**
+  - מכיוון שהאתר יעלה ל-URL ציבורי ב-Vercel, תמיכה במשתנה סביבה אופציונלי `FAMILY_ACCESS_PIN` (אם מוגדר ב-Vercel, דורש הזנת קוד משפחתי פשוט פעם אחת שנשמר ב-HttpOnly Cookie, כך שזרים לא יערכו להורים את רשימת הקניות או יריצו סנכרונים; אם ריק – פתוח ללא חסימה).
 
 ---
 
-## 3. מבנה בסיס הנתונים (Database Schema)
+## 3. מבנה בסיס הנתונים (Supabase PostgreSQL Schema)
+
+> **מיגרציות:** כל הגדרות הסכמה נשמרות תחת `supabase/migrations/` ומוחלות באמצעות Supabase MCP / CLI. בסיום הקמת הסכמה יש להריץ בדיקת `get_advisors` לוודא שאין אזהרות RLS או אינדקסים חסרים.
+
+### הרחבות Postgres נדרשות
+- `CREATE EXTENSION IF NOT EXISTS pg_trgm;`
 
 ### 1. `chains` – רשתות שיווק
 | עמודה | סוג | תיאור |
 |---|---|---|
-| `id` | INTEGER PK | מזהה פנימי |
-| `chain_id` | TEXT UNIQUE | מזהה רשמי מקבצי השקיפות (למשל `7290027600007`) |
-| `scraper_key` | TEXT UNIQUE | מפתח בספריית הסקרייפר (למשל `KING_STORE`, `SHUFERSAL`, `RAMI_LEVY`) |
-| `name_he` | TEXT | שם תצוגה בעברית (למשל *"קינג סטור"*) |
-| `enabled` | BOOLEAN | האם פעילה בסנכרון ובחיפוש |
-| `last_synced_at` | DATETIME | מועד סנכרון אחרון מוצלח |
-| `last_error` | TEXT | הודעת שגיאה אחרונה (אם הייתה) |
+| `id` | `BIGSERIAL PK` | מזהה פנימי |
+| `chain_id` | `TEXT UNIQUE` | מזהה רשמי מקבצי השקיפות (למשל `7290027600007`) |
+| `scraper_key` | `TEXT UNIQUE NOT NULL` | מפתח בספריית הסקרייפר (למשל `KING_STORE`, `SHUFERSAL`, `RAMI_LEVY`) |
+| `name_he` | `TEXT NOT NULL` | שם תצוגה בעברית (למשל *"קינג סטור"*) |
+| `enabled` | `BOOLEAN DEFAULT TRUE` | האם פעילה בסנכרון ובחיפוש |
+| `last_synced_at` | `TIMESTAMPTZ` | מועד סנכרון אחרון מוצלח |
+| `last_error` | `TEXT` | הודעת שגיאה אחרונה (אם הייתה) |
 
 ### 2. `stores` – סניפים
 | עמודה | סוג | תיאור |
 |---|---|---|
-| `id` | INTEGER PK | מזהה פנימי |
-| `chain_db_id` | INTEGER FK -> `chains.id` | רשת |
-| `store_id` | TEXT | מספר סניף רשמי ברשת |
-| `sub_chain_id` | TEXT | תת-רשת (למשל שופרסל דיל / שלי) |
-| `name` | TEXT | שם הסניף |
-| `city` | TEXT | עיר |
-| `address` | TEXT | כתובת מלאה |
-| `zip_code` | TEXT | מיקוד |
-| `lat` | REAL | קו רוחב (Geocoded + Cached) |
-| `lng` | REAL | קו אורך (Geocoded + Cached) |
-| `geocode_precision` | TEXT | `exact` / `city` / `missing` |
-| `UNIQUE(chain_db_id, sub_chain_id, store_id)` | | אינדקס ייחודי + אינדקס על `(lat, lng)` |
+| `id` | `BIGSERIAL PK` | מזהה פנימי |
+| `chain_db_id` | `BIGINT FK -> chains(id)` | רשת |
+| `store_id` | `TEXT NOT NULL` | מספר סניף רשמי ברשת |
+| `sub_chain_id` | `TEXT DEFAULT ''` | תת-רשת (למשל שופרסל דיל / שלי) |
+| `name` | `TEXT NOT NULL` | שם הסניף |
+| `city` | `TEXT` | עיר |
+| `address` | `TEXT` | כתובת מלאה |
+| `zip_code` | `TEXT` | מיקוד |
+| `lat` | `DOUBLE PRECISION` | קו רוחב (Geocoded + Cached) |
+| `lng` | `DOUBLE PRECISION` | קו אורך (Geocoded + Cached) |
+| `geocode_precision` | `TEXT DEFAULT 'missing'` | `exact` / `city` / `missing` |
+| `UNIQUE(chain_db_id, sub_chain_id, store_id)` | | + אינדקסים על `(lat, lng)` ו-GIN trigram על `(name, city)` |
 
 ### 3. `products` – קטלוג מוצרים מאוחד
 | עמודה | סוג | תיאור |
 |---|---|---|
-| `item_code` | TEXT PK | ברקוד (EAN-13) או קוד פריט ייחודי (לשקילים: `chain_id:item_code`) |
-| `canonical_name` | TEXT | שם מוצר מנורמל בעברית |
-| `manufacturer` | TEXT | יצרן |
-| `quantity` | REAL | משקל / נפח (למשל `1`, `250`) |
-| `unit_of_measure` | TEXT | יחידת מידה (`ליטר`, `גרם`, `יחידה` וכו') |
-| `is_weighted` | BOOLEAN | האם מוצר שקיל |
-| `normalized_text` | TEXT | טקסט מנורמל לחיפוש (ללא ניקוד/תווים מיוחדים) |
+| `item_code` | `TEXT PK` | ברקוד (EAN-13) או קוד פריט ייחודי (לשקילים: `chain_id:item_code`) |
+| `canonical_name` | `TEXT NOT NULL` | שם מוצר מנורמל בעברית |
+| `manufacturer` | `TEXT` | יצרן |
+| `quantity` | `NUMERIC(10,3)` | משקל / נפח (למשל `1`, `250`) |
+| `unit_of_measure` | `TEXT` | יחידת מידה (`ליטר`, `גרם`, `יחידה` וכו') |
+| `is_weighted` | `BOOLEAN DEFAULT FALSE` | האם מוצר שקיל |
+| `normalized_text` | `TEXT NOT NULL` | טקסט מנורמל לחיפוש (ללא ניקוד/תווים מיוחדים) |
 
-*בנוסף: טבלה וירטואלית **`products_fts` (SQLite FTS5)** המאנדקסת את `item_code`, `canonical_name`, `manufacturer`, `normalized_text` לחיפוש מיידי בעברית.*
+*אינדקס חיפוש מהיר בעברית:* `CREATE INDEX idx_products_normalized_trgm ON products USING GIN (normalized_text gin_trgm_ops);`
 
 ### 4. `store_prices` – מחירים לפי סניף
 | עמודה | סוג | תיאור |
 |---|---|---|
-| `store_db_id` | INTEGER FK -> `stores.id` | סניף |
-| `item_code` | TEXT FK -> `products.item_code` | מוצר |
-| `price` | REAL | מחיר רגיל בש"ח |
-| `unit_price` | REAL | מחיר ליחידת מידה (למשל ל-100 גרם / ליטר) |
-| `item_name_in_store` | TEXT | שם המוצר כפי שמופיע ברשת זו |
-| `updated_at` | DATETIME | תאריך עדכון המחיר מהקובץ |
+| `store_db_id` | `BIGINT FK -> stores(id) ON DELETE CASCADE` | סניף |
+| `item_code` | `TEXT FK -> products(item_code)` | מוצר |
+| `price` | `NUMERIC(10,2) NOT NULL` | מחיר רגיל בש"ח |
+| `unit_price` | `NUMERIC(10,2)` | מחיר ליחידת מידה (למשל ל-100 גרם / ליטר) |
+| `item_name_in_store` | `TEXT` | שם המוצר כפי שמופיע ברשת זו |
+| `updated_at` | `TIMESTAMPTZ NOT NULL` | תאריך עדכון המחיר מהקובץ |
 | `PRIMARY KEY (store_db_id, item_code)` | | + אינדקס נוסף על `(item_code, price)` |
 
 ### 5. `promotions` + `promotion_items` – מבצעים
 **`promotions`:**
-- `id` (PK), `store_db_id` (FK), `promotion_id` (TEXT), `description` (TEXT), `start_date` (DATETIME), `end_date` (DATETIME), `min_qty` (REAL), `max_qty` (REAL), `discounted_price` (REAL), `discount_rate` (REAL), `reward_type` (INTEGER), `club_only` (BOOLEAN), `min_purchase_amount` (REAL).
-- `UNIQUE(store_db_id, promotion_id)`
+- `id` (`BIGSERIAL PK`), `store_db_id` (`BIGINT FK -> stores(id) ON DELETE CASCADE`), `promotion_id` (`TEXT`), `description` (`TEXT`), `start_date` (`TIMESTAMPTZ`), `end_date` (`TIMESTAMPTZ`), `min_qty` (`NUMERIC(10,2)`), `max_qty` (`NUMERIC(10,2)`), `discounted_price` (`NUMERIC(10,2)`), `discount_rate` (`NUMERIC(6,2)`), `reward_type` (`INTEGER`), `club_only` (`BOOLEAN DEFAULT FALSE`), `min_purchase_amount` (`NUMERIC(10,2)`).
+- `UNIQUE(store_db_id, promotion_id)` + אינדקס על `(store_db_id, end_date)` לסינון מבצעים פעילים.
 
 **`promotion_items`:**
-- `promotion_db_id` (FK -> `promotions.id`), `item_code` (TEXT)
+- `promotion_db_id` (`BIGINT FK -> promotions(id) ON DELETE CASCADE`), `item_code` (`TEXT`)
 - `PRIMARY KEY (promotion_db_id, item_code)` + אינדקס על `item_code`.
 
 ### 6. `shopping_list_items` – רשימת הקניות הקבועה של ההורים
 | עמודה | סוג | תיאור |
 |---|---|---|
-| `id` | INTEGER PK | מזהה פריט |
-| `label` | TEXT | שם תצוגה ברשימה (למשל *"חלב תנובה 3% 1 ליטר"* או *"עגבניות"*) |
-| `match_type` | TEXT | `barcode` (מוצר מדויק) או `query` (חיפוש חופשי לזול ביותר התואם) |
-| `item_code` | TEXT NULL | ברקוד (אם `match_type == 'barcode'`) |
-| `search_query` | TEXT NULL | מילת חיפוש (אם `match_type == 'query'`) |
-| `category` | TEXT | קטגוריה (חלב וביצים, ירקות ופירות, בשר ודגים, לחם ומאפים, מזווה, משקאות, ניקיון ופארם, אחר) |
-| `quantity` | REAL | כמות לקנייה (ברירת מחדל `1`) |
-| `is_selected` | BOOLEAN | האם הפריט מסומן להיכנס לסיבוב הקניות **הפעם** |
-| `sort_order` | INTEGER | סדר תצוגה |
-| `created_at` | DATETIME | תאריך יצירה |
+| `id` | `BIGSERIAL PK` | מזהה פריט |
+| `label` | `TEXT NOT NULL` | שם תצוגה ברשימה (למשל *"חלב תנובה 3% 1 ליטר"* או *"עגבניות"*) |
+| `match_type` | `TEXT NOT NULL` | `barcode` (מוצר מדויק) או `query` (חיפוש חופשי לזול ביותר התואם) |
+| `item_code` | `TEXT NULL` | ברקוד (אם `match_type == 'barcode'`) |
+| `search_query` | `TEXT NULL` | מילת חיפוש (אם `match_type == 'query'`) |
+| `category` | `TEXT DEFAULT 'אחר'` | קטגוריה (חלב וביצים, ירקות ופירות, בשר ודגים, לחם ומאפים, מזווה, משקאות, ניקיון ופארם, אחר) |
+| `quantity` | `NUMERIC(10,2) DEFAULT 1` | כמות לקנייה |
+| `is_selected` | `BOOLEAN DEFAULT TRUE` | האם הפריט מסומן להיכנס לסיבוב הקניות **הפעם** |
+| `sort_order` | `INTEGER DEFAULT 0` | סדר תצוגה |
+| `created_at` | `TIMESTAMPTZ DEFAULT NOW()` | תאריך יצירה |
 
 ### 7. `store_preferences` – העדפות סניפים (מועדפים ורשימה שחורה)
 *(נשמרת בטבלה ייעודית לפי מזהי הסניף הרשמיים כדי שהעדפות ההורים יישמרו תמיד ולא יימחקו בסנכרון מחדש)*
 | עמודה | סוג | תיאור |
 |---|---|---|
-| `id` | INTEGER PK | מזהה פנימי |
-| `chain_id` | TEXT | מזהה רשת רשמי |
-| `sub_chain_id` | TEXT | תת-רשת |
-| `store_id` | TEXT | מספר סניף רשמי |
-| `status` | TEXT | `favorite` (מועדף ⭐) או `blacklisted` (רשימה שחורה 🚫) |
-| `note` | TEXT NULL | הערה אופציונלית (למשל *"ליד הבית"*, *"תורים ארוכים"*) |
-| `updated_at` | DATETIME | מועד עדכון |
+| `id` | `BIGSERIAL PK` | מזהה פנימי |
+| `chain_id` | `TEXT NOT NULL` | מזהה רשת רשמי |
+| `sub_chain_id` | `TEXT DEFAULT ''` | תת-רשת |
+| `store_id` | `TEXT NOT NULL` | מספר סניף רשמי |
+| `status` | `TEXT NOT NULL CHECK (status IN ('favorite', 'blacklisted'))` | `favorite` (מועדף ⭐) או `blacklisted` (רשימה שחורה 🚫) |
+| `note` | `TEXT NULL` | הערה אופציונלית (למשל *"ליד הבית"*, *"תורים ארוכים"*) |
+| `updated_at` | `TIMESTAMPTZ DEFAULT NOW()` | מועד עדכון |
 | `UNIQUE(chain_id, sub_chain_id, store_id)` | | אינדקס ייחודי + JOIN מהיר מול `stores` |
 
-### 8. `sync_runs` + `app_settings` – מעקב סנכרון והגדרות
-- **`sync_runs`:** `id`, `mode` (`smart_radius` / `full` / `hourly_delta`), `status` (`running` / `completed` / `partial` / `failed`), `started_at`, `finished_at`, `progress_percent`, `current_step`, `chains_summary_json`, `stores_count`, `prices_count`, `promos_count`.
-- **`app_settings`:** מפתח-ערך עבור `home_lat`, `home_lng`, `home_address`, `sync_radius_km` (ברירת מחדל `25`), `auto_sync_enabled`, `auto_sync_hour`, `favorite_priority_enabled` (ברירת מחדל `true`), `favorite_item_tolerance_nis` (ברירת מחדל `2.5` ש"ח למוצר בודד), `favorite_basket_tolerance_nis` (ברירת מחדל `10.0` ש"ח לסל קניות).
+### 8. `sync_runs`, `sync_chain_logs` + `app_settings` – מעקב סנכרון והגדרות
+- **`sync_runs`:** `id` (`BIGSERIAL PK`), `mode` (`smart_radius` / `full` / `hourly_delta`), `status` (`running` / `completed` / `partial` / `failed`), `started_at`, `finished_at`, `chains_total`, `chains_done`, `stores_count`, `prices_count`, `promos_count`.
+- **`sync_chain_logs`:** `id` (`BIGSERIAL PK`), `run_id` (`BIGINT FK -> sync_runs(id) ON DELETE CASCADE`), `scraper_key`, `status` (`pending` / `running` / `completed` / `failed`), `stores_synced`, `prices_upserted`, `promos_upserted`, `error_message`, `duration_ms`, `updated_at`.
+- **`app_settings`:** `key TEXT PK`, `value JSONB`, `updated_at TIMESTAMPTZ` — עבור `home_lat`, `home_lng`, `home_address`, `sync_radius_km` (ברירת מחדל `25`), `auto_sync_enabled`, `favorite_priority_enabled` (ברירת מחדל `true`), `favorite_item_tolerance_nis` (ברירת מחדל `2.5`), `favorite_basket_tolerance_nis` (ברירת מחדל `10.0`).
+
+### 9. מדיניות אבטחה (Supabase RLS)
+- להפעיל `ALTER TABLE <table_name> ENABLE ROW LEVEL SECURITY;` על **כל** הטבלאות ב-`public`.
+- אין לתת הרשאות כתיבה/קריאה פתוחות ל-`anon` ב-Data API; כל הגישה למסד הנתונים מתבצעת אך ורק דרך ה-Backend ב-Vercel באמצעות חיבור Postgres מאובטח (`DATABASE_URL`), מה שמגן מפני גישה ישירה ולא מורשית ל-Supabase REST API.
 
 ---
 
@@ -289,8 +317,8 @@
 
 | מתודה | נתיב | תיאור |
 |---|---|---|
-| `GET` | `/api/health` | בדיקת תקינות השרת וסטטיסטיקות DB |
-| `GET` | `/api/products/suggest?q=...&limit=10` | השלמה אוטומטית מהירה לשדה החיפוש (FTS5) |
+| `GET` | `/api/health` | בדיקת תקינות השרת, חיבור Supabase וסטטיסטיקות DB |
+| `GET` | `/api/products/suggest?q=...&limit=10` | השלמה אוטומטית מהירה לשדה החיפוש (`pg_trgm`) |
 | `GET` | `/api/products/search?q=...&item_code=...&lat=...&lng=...&radius_km=...&include_club=...&prioritize_favorites=...` | חיפוש מוצר והחזרת מחירים לפי סניפים (ללא רשימה שחורה, עם עדיפות והדגשה למועדפים) |
 | `GET` | `/api/promotions/top-branches?lat=...&lng=...&radius_km=...&include_club=...` | דירוג הסניפים עם המבצעים הכי שווים כרגע ברדיוס (כולל Top 4 מבצעים לכל סניף) |
 | `GET` | `/api/promotions/branch/{store_db_id}?q=...&sort=discount_pct\|savings_nis\|price&include_club=...` | כל המבצעים החמים והפעילים של סניף ספציפי (עם חיפוש ומיון) |
@@ -307,9 +335,12 @@
 | `PATCH` | `/api/chains/{id}` | הדלקה/כיבוי של רשת |
 | `GET` | `/api/settings` | קריאת הגדרות (כתובת בית, רדיוס סנכרון ברירת מחדל) |
 | `PUT` | `/api/settings` | עדכון הגדרות (כולל Geocoding אוטומטי לכתובת הבית) |
-| `POST` | `/api/sync/start` | הפעלת משיכת נתונים ברקע (`mode`: `smart_radius` / `full` / `hourly_delta`, `chain_ids` אופציונלי) |
-| `GET` | `/api/sync/status` | סטטוס ריצת הסנכרון הנוכחית + היסטוריית ריצות אחרונות |
-| `GET` | `/api/sync/stream` | SSE Stream לעדכוני התקדמות בזמן אמת ב-UI |
+| `POST` | `/api/sync/init` | פתיחת ריצת סנכרון חדשה ב-Supabase (`mode`: `smart_radius` / `full` / `hourly_delta`, `chain_ids` אופציונלי) והחזרת רשימת הרשתות להרצה |
+| `POST` | `/api/sync/runs/{run_id}/chain/{scraper_key}` | סנכרון Serverless-Safe של רשת אחת (הורדה ל-`/tmp`, פרסינג, Batch Upsert ל-Supabase, ניקוי `/tmp`) |
+| `POST` | `/api/sync/runs/{run_id}/complete` | סיום ריצת סנכרון + ניקוי מבצעים שפג תוקפם |
+| `GET` | `/api/sync/status` | סטטוס ריצת הסנכרון האחרונה (כולל פירוט לכל רשת מ-`sync_chain_logs`) וסטטיסטיקות DB |
+| `POST` | `/api/sync/scheduled` | Endpoint לתזמון אוטומטי (Vercel Schedules) – מוגן באמצעות `Authorization: Bearer $CRON_SECRET` |
+| `POST` | `/api/auth/pin` | אימות קוד משפחתי אופציונלי (פעיל רק אם `FAMILY_ACCESS_PIN` מוגדר בסביבה) |
 | `GET` | `/api/geo/search?q=...` | חיפוש עיר/כתובת בישראל (להגדרה ידנית ללא GPS) |
 
 ---
@@ -383,33 +414,33 @@
 ## 7. מבנה תיקיות הפרויקט
 
 ```text
-supermarket-price-finder/
-├── PLAN.md
-├── README.md
-├── docker-compose.yml              # אופציונלי להרצה בלחיצה אחת
-├── .env.example                    # משתני סביבה (אופציונלי: GOOGLE_MAPS_API_KEY וכו')
-├── data/                           # נוצר אוטומטית (נשמר ב-.gitignore)
-│   ├── supermarket.db              # בסיס הנתונים SQLite
-│   └── raw_dumps/                  # תיקייה זמנית לקבצי XML/GZ (נמחקת לאחר עיבוד)
+SuperMarketPriceTracker/
+├── PLAN.md                         # תוכנית העבודה המלאה
+├── README.md                       # באנגלית (מותאם ל-Antigravity / סוכני AI: ארכיטקטורה, env vars, פקודות build/deploy/verify)
+├── vercel.json                     # הגדרת Vercel Services (frontend + backend Python) + rewrites + schedules אופציונלי
+├── .env.example                    # DATABASE_URL, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY, CRON_SECRET, FAMILY_ACCESS_PIN (optional), GOOGLE_MAPS_API_KEY (optional)
+├── supabase/
+│   ├── config.toml                 # תצורת Supabase CLI
+│   └── migrations/
+│       └── 0001_initial_schema.sql # טבלאות, pg_trgm GIN indexes, RLS policies, seed לרשתות
 ├── backend/
 │   ├── requirements.txt
 │   ├── pyproject.toml
 │   ├── app/
-│   │   ├── main.py                 # כניסת FastAPI + CORS + Lifespan
-│   │   ├── config.py               # הגדרות ורשימת רשתות ברירת מחדל (כולל KING_STORE)
+│   │   ├── main.py                 # כניסת FastAPI (Vercel Python Service entrypoint) + PIN guard אופציונלי
+│   │   ├── config.py               # הגדרות סביבה ורשימת רשתות ברירת מחדל (כולל KING_STORE)
 │   │   ├── db/
-│   │   │   ├── connection.py       # ניהול SQLite WAL + init_db
-│   │   │   ├── schema.sql          # סכמת טבלאות + FTS5 + אינדקסים
-│   │   │   └── seed.py             # אתחול רשתות וטבלת קואורדינטות ערים בישראל
+│   │   │   ├── connection.py       # psycopg Connection Pool ל-Supabase Postgres (PgBouncer-safe)
+│   │   │   └── seed.py             # אתחול idempotent של רשתות והגדרות ברירת מחדל
 │   │   ├── ingestion/
-│   │   │   ├── scraper_runner.py   # אינטגרציה עם il-supermarket-scraper + בידוד שגיאות לרשת
+│   │   │   ├── scraper_runner.py   # אינטגרציה עם il-supermarket-scraper ב-/tmp + בידוד שגיאות לרשת
 │   │   │   ├── xml_parser.py       # פרסר Streaming חסין ל-Stores / Prices / Promos
-│   │   │   ├── geocoder.py         # Nominatim + Cache + גיבוי ערים בישראל
-│   │   │   └── sync_manager.py     # מנהל תהליך הסנכרון + שידור התקדמות (SSE)
+│   │   │   ├── geocoder.py         # Nominatim + Cache קבוע ב-Supabase + גיבוי ערים בישראל
+│   │   │   └── sync_manager.py     # סנכרון Serverless-Safe לפי רשת (init / sync_chain / complete / prune)
 │   │   ├── services/
 │   │   │   ├── geo.py              # חישוב Haversine ו-Bounding Box
 │   │   │   ├── pricing.py          # חישוב מחיר אפקטיבי כולל מבצעים
-│   │   │   ├── search_service.py   # חיפוש מוצרים, סינון רשימה שחורה ועדיפות מועדפים
+│   │   │   ├── search_service.py   # חיפוש מוצרים (pg_trgm), סינון רשימה שחורה ועדיפות מועדפים
 │   │   │   ├── promotions_service.py # המבצעים הכי טובים לסניף ודירוג הסניפים המשתלמים
 │   │   │   ├── stores_service.py   # חיפוש סניפים וניהול מועדפים / רשימה שחורה
 │   │   │   └── optimizer.py        # אלגוריתם פיצול סל קניות עד K סניפים (כולל מועדפים וחסימות)
@@ -453,11 +484,11 @@ supermarket-price-finder/
         │   ├── StorePreferencesManager.tsx # ניהול רשימת מועדפים, רשימה שחורה וסובלנות מחיר
         │   ├── ShoppingListEditor.tsx
         │   ├── OptimizationPlanView.tsx
-        │   ├── SyncControlPanel.tsx
+        │   ├── SyncControlPanel.tsx        # מפעיל per-chain pipeline + פס התקדמות חי לכל רשת
         │   └── Navigation.tsx
         ├── hooks/
         │   ├── useLocation.ts      # ניהול GPS + מיקום ידני + localStorage
-        │   └── useSyncProgress.ts  # חיבור SSE / Polling לסטטוס הסנכרון
+        │   └── useSyncPipeline.ts  # תזמור per-chain sync + מעקב התקדמות ושגיאות
         └── lib/
             └── api.ts              # קריאות API מטופסות (TypeScript)
 ```
@@ -466,22 +497,22 @@ supermarket-price-finder/
 
 ## 8. שלבי פיתוח מוצעים (Implementation Roadmap)
 
-### שלב 1: שלד הפרויקט ובסיס הנתונים
-1. יצירת מבנה התיקיות (`backend/` ו-`frontend/`).
-2. כתיבת `schema.sql` (טבלאות, אינדקסים, FTS5) + `seed.py` עם כל רשתות השיווק הנתמכות (כולל `KING_STORE`, `SHUFERSAL`, `RAMI_LEVY`, `YOHANANOF`, `OSHER_AD`, `VICTORY`, `MAHSANI_ASHUK`, `CARREFOUR`, `TIV_TAAM`, `SALACH_DABACH`, `SUPER_PHARM` וכו') וקובץ `israel_cities.json`.
-3. הקמת שרת FastAPI בסיסי עם `/api/health`, `/api/chains`, `/api/settings`.
+### שלב 1: שלד הפרויקט, Supabase Schema ו-Vercel Config
+1. יצירת מבנה התיקיות (`supabase/`, `backend/`, `frontend/`, `vercel.json`, `.env.example`).
+2. הגדרת הפרויקט ב-**Supabase** (באמצעות Supabase MCP / CLI): הפעלת `pg_trgm`, יצירת המיגרציה `0001_initial_schema.sql` (כל הטבלאות, אינדקסי `GIN`/`BTREE`, והפעלת `RLS` על כל הטבלאות ב-`public`), הרצת `get_advisors` לווידוא אפס אזהרות אבטחה, ו-Seed של כל רשתות השיווק (כולל `KING_STORE`, `SHUFERSAL`, `RAMI_LEVY`, `YOHANANOF`, `OSHER_AD`, `VICTORY`, `MAHSANI_ASHUK`, `CARREFOUR`, `TIV_TAAM`, `SALACH_DABACH`, `SUPER_PHARM` וכו') וקובץ `israel_cities.json`.
+3. הקמת שרת FastAPI בסיסי המחובר ל-Supabase דרך `DATABASE_URL` (Transaction Pooler) עם `/api/health`, `/api/chains`, `/api/settings`.
 
-### שלב 2: מנוע משיכת הנתונים, הפרסינג וה-Geocoding
-1. מימוש `scraper_runner.py` להורדת קבצי `Stores`, `PricesFull`, `Prices`, `PromoFull`, `Promo` דרך `il-supermarket-scraper` (עם ניקוי קבצים זמניים לאחר עיבוד וטיפול עצמאי בשגיאות לכל רשת כדי שרשת אחת לא תעצור את כולן).
-2. מימוש `xml_parser.py` עם `lxml.etree.iterparse`, תמיכה ב-`.gz` וב-`.zip`, טיפול בקידודי עברית ובתגיות שונות בין רשתות, וביצוע Batch Upsert מהיר ל-SQLite.
-3. מימוש `geocoder.py` להמרת כתובות סניפים ל-`lat/lng` עם Cache קבוע וגיבוי ערים.
-4. מימוש `sync_manager.py` עם תמיכה במצב **סנכרון מהיר לפי רדיוס** (קודם `Stores` -> סינון סניפים ברדיוס -> הורדת מחירים ומבצעים רק לסניפים אלו) ובמצב **סנכרון מלא**, כולל SSE לעדכון התקדמות בזמן אמת.
+### שלב 2: מנוע משיכת הנתונים (Serverless-Safe), הפרסינג וה-Geocoding
+1. מימוש `scraper_runner.py` להורדת קבצי `Stores`, `PricesFull`, `Prices`, `PromoFull`, `Promo` דרך `il-supermarket-scraper` אל `/tmp` (עם ניקוי מיידי לאחר עיבוד וטיפול עצמאי בשגיאות לכל רשת כדי שרשת אחת לא תעצור את כולן).
+2. מימוש `xml_parser.py` עם `lxml.etree.iterparse`, תמיכה ב-`.gz` וב-`.zip`, טיפול בקידודי עברית ובתגיות שונות בין רשתות, וביצוע Batch Upsert מהיר ל-Supabase PostgreSQL (`ON CONFLICT DO UPDATE`).
+3. מימוש `geocoder.py` להמרת כתובות סניפים ל-`lat/lng` עם Cache קבוע ב-Supabase וגיבוי ערים.
+4. מימוש `sync_manager.py` בתבנית **Per-Chain Serverless Pipeline** (`/api/sync/init`, `/api/sync/runs/{id}/chain/{key}`, `/api/sync/runs/{id}/complete`) עם תמיכה במצב **סנכרון מהיר לפי רדיוס** (שומר על נפח DB קטן ב-Supabase) ובמצב **סנכרון מלא** + ניקוי מבצעים שפג תוקפם.
 5. כתיבת בדיקות יחידה לפרסר על דוגמאות XML אמיתיות (כולל מבצעים).
 
 ### שלב 3: מנוע החיפוש, המבצעים, העדפות סניפים ואופטימיזציית הסל
 1. מימוש `pricing.py` (חישוב מחיר אפקטיבי כולל מבצעי כמות, הנחות ישירות וסינון מבצעי מועדון).
 2. מימוש `stores_service.py` (ניהול `store_preferences`: מועדפים ורשימה שחורה, וחיפוש סניפים).
-3. מימוש `search_service.py` (השלמה אוטומטית מהירה עם FTS5 + חיפוש מחירים תוך החרגת רשימה שחורה ומתן עדיפות למועדפים בטווח הסובלנות).
+3. מימוש `search_service.py` (השלמה אוטומטית מהירה עם `pg_trgm` + חיפוש מחירים תוך החרגת רשימה שחורה ומתן עדיפות למועדפים בטווח הסובלנות).
 4. מימוש `promotions_service.py` (חישוב אחוז הנחה וחיסכון אמיתי, מבצעים חמים לפי סניף ספציפי, ודירוג הסניפים המשתלמים ביותר ברדיוס).
 5. מימוש `optimizer.py` (חיפוש אופטימלי מדויק עבור `K=1,2,3` ו-Greedy+Swap עבור `K>=4`, החרגת רשימה שחורה, שקלול עדיפות סניפים מועדפים, חישוב חיסכון מול סניף בודד ודיווח חוסרים).
 6. חשיפת כל ה-Endpoints ב-FastAPI + כתיבת בדיקות יחידה למנוע המבצעים, דירוג הסניפים, רשימה שחורה/מועדפים ולאופטימייזר.
@@ -495,19 +526,21 @@ supermarket-price-finder/
    - בחירת מוצרים בלחיצה + כמויות + קטגוריות.
    - בחירת מקסימום סניפים + רדיוס + כפתור חישוב.
    - תצוגת כרטיסי סניפים (כולל הדגשת מועדפים) עם Checklist לקנייה בסופר + כפתור שיתוף לוואטסאפ.
-6. בניית **מסך סניפים, סנכרון והגדרות (`/sync`)** עם כפתור **"משוך ועדכן נתונים עכשיו"**, פס התקדמות חי, סטטוס רשתות, ניהול רשימת מועדפים/רשימה שחורה, הגדרת סובלנות מחיר למועדפים, והגדרת כתובת בית.
+6. בניית **מסך סניפים, סנכרון והגדרות (`/sync`)** עם כפתור **"משוך ועדכן נתונים עכשיו"** (המריץ את ה-Per-Chain Pipeline עם פס התקדמות חי וסטטוס לכל רשת), ניהול רשימת מועדפים/רשימה שחורה, הגדרת סובלנות מחיר למועדפים, והגדרת כתובת בית.
 
-### שלב 5: בדיקות מקצה לקצה (End-to-End) וליטוש
-1. הרצת סנכרון אמיתי על 2–3 רשתות (כולל שופרסל, רמי לוי וקינג סטור) ווידוא שמחירי המוצרים, המבצעים והקואורדינטות נקלטים ונשמרים מהר ומדויק.
-2. בדיקת תצוגה ושימושיות גם במסך מחשב רחב וגם בסימולציית מובייל (375px / 390px) – וידוא שאין גלילה אופקית, שכל הטקסטים בעברית תקינה, והכפתורים גדולים וברורים.
-3. הוספת `README.md` עם הוראות הפעלה פשוטות בעברית (הרצה מקומית וגם עם Docker) וסקריפט הפעלה נוח (`start.ps1` / `start.sh`).
+### שלב 5: בדיקות מקצה לקצה, תיעוד באנגלית ופריסה ל-Vercel + Supabase
+1. הרצת סנכרון אמיתי מול Supabase על 2–3 רשתות (כולל שופרסל, רמי לוי וקינג סטור) ווידוא שמחירי המוצרים, המבצעים והקואורדינטות נקלטים ונשמרים מהר ומדויק.
+2. בדיקת תצוגה ושימושיות גם במסך מחשב רחב (1440px) וגם במובייל (390px) – וידוא שאין גלילה אופקית, שכל ממשק המשתמש בעברית RTL תקינה, והכפתורים גדולים וברורים.
+3. הגדרת משתני הסביבה ב-Vercel (`vercel env`), פריסה מלאה ל-**Vercel** (`vercel --prod` או חיבור Git), ובדיקת עשן חיה (Live Smoke Test) על ה-URL הפרודקשני מול Supabase!
+4. כתיבת **`README.md` באנגלית** (מיועד בעיקר ל-Antigravity ולמפתחים: סקירת ארכיטקטורה, סכמת Supabase, משתני סביבה, פקודות `vercel dev` / `pytest` / deploy, וכללי תחזוקה).
 
 ---
 
-## 9. דגשים טכניים חשובים וטיפול במקרי קצה
+## 9. דגשים טכניים חשובים וטיפול במקרי קצה (Vercel + Supabase)
 
-- **עמידות לשינויים בפורטלי הסופרים:** אתרי שקיפות המחירים משתנים מדי פעם או נופלים זמנית. כל רשת חייבת לרוץ בתוך `try/except` מבודד עם Timeout מוגדר, ולדווח סטטוס שגיאה ידידותי בלי להפיל את שאר הרשתות.
-- **חיפוש בעברית טבעית:** נרמול מחרוזות חיפוש (הסרת מירכאות כגון `קוטג'` -> `קוטג`, אחידות של `%` ורווחים, טיפול ב-"500 גרם" מול "500 גר'").
-- **ביצועי SQLite:** בעת סנכרון, יש לבצע `executemany` בתוך טרנזקציות של ~5,000 שורות בכל פעם (Batch Commit), כדי שהקריאות של המשתמשים במקביל לא ייחסמו (WAL Mode מאפשר קריאה במקביל לכתיבה).
-- **פרטיות ופשטות:** מאחר שהאתר מיועד להורים ולמשפחה, אין צורך במערכת הרשמה מורכבת בשלב ראשון (רשימת קניות משותפת לבית). אם בעתיד האתר יעלה לאינטרנט הציבורי, ניתן להוסיף קוד כניסה פשוט (PIN / סיסמה משפחתית) ב-`.env`.
+- **עמידות לשינויים בפורטלי הסופרים:** אתרי שקיפות המחירים משתנים מדי פעם או נופלים זמנית. כל רשת רצה בקריאה נפרדת ובתוך `try/except` מבודד עם Timeout מוגדר, ומדווחת סטטוס שגיאה ידידותי בלי להפיל את שאר הרשתות.
+- **חיבור Supabase בסביבת Serverless:** יש להשתמש ב-**Transaction Pooler** (פורט `6543`, עם `prepare_threshold=None` ב-`psycopg`) עבור בקשות האפליקציה כדי למנוע חניקת חיבורים (Connection Exhaustion), וב-Direct/Session Pooler רק עבור מיגרציות.
+- **מגבלות Vercel Functions:** כתיבה זמנית אך ורק ל-`/tmp` עם ניקוי מיידי בסיום כל רשת; ללא State בזיכרון (כל ה-State ב-Supabase); עיבוד רשת אחת לבקשה כדי להישאר הרחק מתחת למגבלת ה-300 שניות של Fluid Compute.
+- **שמירה על נפח Supabase Free Tier:** מצב ברירת המחדל **Smart Radius Sync** מוריד מחירים רק לסניפים בטווח הבית (~25 ק"מ) ומנקה אוטומטית מבצעים שפג תוקפם בסיום כל סנכרון.
+- **חיפוש בעברית טבעית:** נרמול מחרוזות חיפוש (הסרת מירכאות כגון `קוטג'` -> `קוטג`, אחידות של `%` ורווחים, טיפול ב-"500 גרם" מול "500 גר'") + אינדקס `pg_trgm GIN` ב-PostgreSQL.
 - **מוצרים שקילים ומותג פרטי:** ברקודים ארוזים (`729...`) משותפים לכל הרשתות, אך פירות/ירקות/בשר ומותגי הבית מקבלים קודים פנימיים שונים בכל רשת. לכן התמיכה ב-`match_type = "query"` ברשימת הקניות היא קריטית להשוואה אמיתית של ירקות, פירות ומוצרים בסיסיים בין סניפים.
