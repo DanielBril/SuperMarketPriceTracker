@@ -1,4 +1,4 @@
-"""Serverless-safe wrapper around il-supermarket-scraper strictly using /tmp with immediate cleanup."""
+"""Serverless-safe wrapper around il-supermarket-scraper strictly using /tmp with minimal disk footprint."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import logging
 import os
 import re
 import shutil
+import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,8 +31,46 @@ _MULTIPAGE_CHAINS: frozenset[str] = frozenset(
 )
 
 
+def _prevent_readonly_logging_file() -> None:
+    """Prevent il_supermarket_scarper from opening FileHandler('logging.log') in read-only /var/task."""
+    il_logger = logging.getLogger("Logger")
+    if not il_logger.handlers:
+        il_logger.setLevel(logging.WARNING)
+        il_logger.addHandler(logging.StreamHandler(sys.stdout))
+    else:
+        for handler in list(il_logger.handlers):
+            if isinstance(handler, logging.FileHandler):
+                il_logger.removeHandler(handler)
+                try:
+                    handler.close()
+                except OSError:
+                    pass
+
+
+def sweep_stale_tmp_dumps(*, max_age_sec: float = 300.0) -> None:
+    """Remove leftover /tmp/dumps/* run directories from timed-out invocations on warm containers."""
+    if not TMP_DUMPS_ROOT.exists():
+        return
+    now = time.time()
+    try:
+        for entry in TMP_DUMPS_ROOT.iterdir():
+            try:
+                if now - entry.stat().st_mtime > max_age_sec:
+                    if entry.is_dir():
+                        shutil.rmtree(entry, ignore_errors=True)
+                    else:
+                        entry.unlink(missing_ok=True)
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
 def configure_tmp_scraper_environment() -> None:
     """Redirect all il-supermarket-scraper write paths to /tmp for Vercel Read-Only FS safety."""
+    # Trap #5 (MUST run before ANY `import il_supermarket_scarper`!): block logging.log FileHandler
+    _prevent_readonly_logging_file()
+
     TMP_DUMPS_ROOT.mkdir(parents=True, exist_ok=True)
     TMP_CACHE_ROOT.mkdir(parents=True, exist_ok=True)
     os.environ["XML_STORE_PATH"] = str(TMP_DUMPS_ROOT)
@@ -87,7 +127,7 @@ def _classify_downloaded_files(directory: Path) -> tuple[list[Path], list[Path],
 
 
 def _build_scraper_instance(scraper_key: str, work_dir: Path) -> Any:
-    """Instantiate an il_supermarket_scarper engine with all paths redirected under work_dir (/tmp)."""
+    """Instantiate an il_supermarket_scarper engine with all paths under /tmp and extract_gz=False."""
     configure_tmp_scraper_environment()
 
     from il_supermarket_scarper import ScraperFactory
@@ -100,8 +140,11 @@ def _build_scraper_instance(scraper_key: str, work_dir: Path) -> Any:
     status_dir.mkdir(parents=True, exist_ok=True)
 
     scraper_cls = ScraperFactory.get(scraper_key)
+    # CRITICAL for Vercel's 512MB /tmp limit:
+    # extract_gz=False keeps downloads compressed (~0.5-1.5MB instead of 20-40MB uncompressed XML).
+    # xml_parser.py natively decompresses .gz / .zip by magic bytes while streaming.
     scraper = scraper_cls(
-        file_output=DiskFileOutput(storage_path=str(storage_dir), extract_gz=True),
+        file_output=DiskFileOutput(storage_path=str(storage_dir), extract_gz=False),
         status_database=JsonDataBase(database_name=scraper_key, base_path=str(status_dir)),
     )
     # Trap #1: scraper.assigned_cookie defaults to a relative filename in CWD
@@ -136,9 +179,10 @@ async def download_store_files(
     scraper_key: str,
     work_dir: Path,
     *,
-    timeout_sec: float = 60.0,
+    timeout_sec: float = 45.0,
 ) -> tuple[list[Path], list[str]]:
-    """Download the latest Stores XML file(s) for a single chain into work_dir under /tmp."""
+    """Download the latest Stores XML/GZ file for a single chain into work_dir under /tmp."""
+    configure_tmp_scraper_environment()
     from il_supermarket_scarper import FileTypesFilters
 
     scraper = _build_scraper_instance(scraper_key, work_dir)
@@ -146,7 +190,7 @@ async def download_store_files(
         _run_scrape_iter(
             scraper,
             files_types=[FileTypesFilters.STORE_FILE.name],
-            limit=2,
+            limit=1,
         ),
         timeout=timeout_sec,
     )
@@ -163,7 +207,8 @@ async def download_price_and_promo_files(
     max_files_per_type: int | None = None,
     timeout_sec: float = 120.0,
 ) -> tuple[list[Path], list[Path], list[str]]:
-    """Download Price(Full) and Promo(Full) files for a chain into work_dir under /tmp."""
+    """Download compressed Price(Full) and Promo(Full) files for a chain into work_dir under /tmp."""
+    configure_tmp_scraper_environment()
     from il_supermarket_scarper import FileTypesFilters
 
     if mode == "hourly_delta":
@@ -235,6 +280,7 @@ async def download_price_and_promo_files(
 
 def make_run_chain_tmpdir(run_id: int | str, scraper_key: str) -> Path:
     """Create an isolated temporary working directory strictly inside /tmp/dumps/<run_id>/<key>/."""
+    sweep_stale_tmp_dumps()
     safe_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", scraper_key)
     path = TMP_DUMPS_ROOT / str(run_id) / safe_key
     path.mkdir(parents=True, exist_ok=True)

@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
+
+# CRITICAL for Vercel Read-Only FS (/var/task):
+# il_supermarket_scarper.utils.core.logger.build_logger() opens FileHandler("logging.log")
+# in CWD ONLY `if not logging.getLogger("Logger").handlers:`. Pre-attaching a stdout
+# StreamHandler prevents OSError [Errno 30] Read-only file system at import time.
+_il_scraper_logger = logging.getLogger("Logger")
+if not _il_scraper_logger.handlers:
+    _il_scraper_logger.setLevel(logging.WARNING)
+    _il_scraper_logger.addHandler(logging.StreamHandler(sys.stdout))
 
 import psycopg
 from fastapi import FastAPI, Request

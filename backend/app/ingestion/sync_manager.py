@@ -32,8 +32,10 @@ from app.services.geo import bounding_box, haversine_km
 logger = logging.getLogger(__name__)
 
 VALID_SYNC_MODES = frozenset({"smart_radius", "full", "hourly_delta"})
-DEFAULT_SMART_RADIUS_MAX_STORES = 20
-DEFAULT_NO_HOME_FALLBACK_STORES = 5
+DEFAULT_SMART_RADIUS_MAX_STORES = 5
+DEFAULT_FULL_MAX_STORES = 10
+DEFAULT_NO_HOME_FALLBACK_STORES = 3
+STORE_DOWNLOAD_CHUNK_SIZE = 5
 
 
 def _iso(dt: Any) -> str | None:
@@ -126,8 +128,9 @@ def _select_target_store_ids_for_chain(
 ) -> list[str] | None:
     """Choose target store_ids for a chain (skipping blacklisted stores in smart_radius mode)."""
     if mode == "full":
-        return None if max_stores is None else _fetch_non_blacklisted_store_ids(
-            conn, chain_db_id, chain_official_id, limit=max_stores
+        cap_full = max_stores or DEFAULT_FULL_MAX_STORES
+        return _fetch_non_blacklisted_store_ids(
+            conn, chain_db_id, chain_official_id, limit=cap_full
         )
 
     # Smart Radius or Hourly Delta: filter stores near home_lat/home_lng & skip blacklisted
@@ -203,49 +206,58 @@ def _ingest_files_for_chain(
     price_files: list[Path],
     promo_files: list[Path],
 ) -> tuple[int, int, int]:
-    """Parse downloaded XML files and batch-upsert into PostgreSQL."""
+    """Parse downloaded XML/GZ files, batch-upsert into PostgreSQL, and unlink each file immediately."""
     stores_synced = 0
     prices_upserted = 0
     promos_upserted = 0
 
     for sf in store_files:
-        parsed_stores = parse_stores_xml(sf, default_chain_id=chain_official_id)
-        if parsed_stores:
-            stores_synced += upsert_stores(conn, chain_db_id, parsed_stores)
+        try:
+            parsed_stores = parse_stores_xml(sf, default_chain_id=chain_official_id)
+            if parsed_stores:
+                stores_synced += upsert_stores(conn, chain_db_id, parsed_stores)
+        finally:
+            sf.unlink(missing_ok=True)
 
     if store_files:
         geocode_stores_in_db(conn, chain_db_id=chain_db_id, max_external_requests=5)
         conn.commit()
 
     for pf in price_files:
-        parsed_price_file = parse_prices_xml(pf, default_chain_id=chain_official_id)
-        if not parsed_price_file.items:
-            continue
-        store_db_id = resolve_store_db_id(
-            conn,
-            chain_db_id,
-            parsed_price_file.sub_chain_id,
-            parsed_price_file.store_id,
-        )
-        if store_db_id is None:
-            continue
-        prices_upserted += upsert_products_and_prices(conn, store_db_id, parsed_price_file.items)
-        conn.commit()
+        try:
+            parsed_price_file = parse_prices_xml(pf, default_chain_id=chain_official_id)
+            if not parsed_price_file.items:
+                continue
+            store_db_id = resolve_store_db_id(
+                conn,
+                chain_db_id,
+                parsed_price_file.sub_chain_id,
+                parsed_price_file.store_id,
+            )
+            if store_db_id is None:
+                continue
+            prices_upserted += upsert_products_and_prices(conn, store_db_id, parsed_price_file.items)
+            conn.commit()
+        finally:
+            pf.unlink(missing_ok=True)
 
     for prf in promo_files:
-        parsed_promo_file = parse_promos_xml(prf, default_chain_id=chain_official_id)
-        if not parsed_promo_file.promotions:
-            continue
-        store_db_id = resolve_store_db_id(
-            conn,
-            chain_db_id,
-            parsed_promo_file.sub_chain_id,
-            parsed_promo_file.store_id,
-        )
-        if store_db_id is None:
-            continue
-        promos_upserted += upsert_promotions(conn, store_db_id, parsed_promo_file.promotions)
-        conn.commit()
+        try:
+            parsed_promo_file = parse_promos_xml(prf, default_chain_id=chain_official_id)
+            if not parsed_promo_file.promotions:
+                continue
+            store_db_id = resolve_store_db_id(
+                conn,
+                chain_db_id,
+                parsed_promo_file.sub_chain_id,
+                parsed_promo_file.store_id,
+            )
+            if store_db_id is None:
+                continue
+            promos_upserted += upsert_promotions(conn, store_db_id, parsed_promo_file.promotions)
+            conn.commit()
+        finally:
+            prf.unlink(missing_ok=True)
 
     return stores_synced, prices_upserted, promos_upserted
 
@@ -256,7 +268,7 @@ async def sync_single_chain(
     scraper_key: str,
     *,
     max_stores: int | None = None,
-    chain_timeout_sec: float = 120.0,
+    chain_timeout_sec: float = 180.0,
 ) -> dict[str, Any]:
     """Execute serverless-safe ingestion for a single chain inside /tmp with guaranteed cleanup."""
     started = time.monotonic()
@@ -303,10 +315,11 @@ async def sync_single_chain(
 
     try:
         # Stage 1: Download & ingest nationwide Stores XML first so smart-radius can pick nearby stores
+        stores_dir = work_dir / "stores"
         store_files, store_errs = await download_store_files(
             scraper_key,
-            work_dir / "stores",
-            timeout_sec=min(45.0, chain_timeout_sec),
+            stores_dir,
+            timeout_sec=min(40.0, chain_timeout_sec),
         )
         if store_files:
             s_count, _, _ = _ingest_files_for_chain(
@@ -318,6 +331,7 @@ async def sync_single_chain(
                 promo_files=[],
             )
             stores_synced += s_count
+        cleanup_tmpdir(stores_dir)
 
         # Stage 2: Determine target store IDs (radius-filtered & non-blacklisted in smart_radius mode)
         target_store_ids = _select_target_store_ids_for_chain(
@@ -331,32 +345,56 @@ async def sync_single_chain(
             max_stores=max_stores,
         )
 
-        # Stage 3: Download & ingest Prices and Promos for target stores
-        remaining_timeout = max(20.0, chain_timeout_sec - (time.monotonic() - started))
-        price_files, promo_files, data_errs = await download_price_and_promo_files(
-            scraper_key,
-            work_dir / "data",
-            mode=mode,
-            target_store_ids=target_store_ids,
-            max_files_per_type=(max_stores * 2) if max_stores else None,
-            timeout_sec=remaining_timeout,
-        )
+        # Stage 3: Download & ingest Prices and Promos in small chunks with immediate /tmp cleanup
+        data_errs: list[str] = []
+        if stores_synced == 0 and not target_store_ids:
+            chunks: list[list[str] | None] = []
+        elif target_store_ids:
+            chunks = [
+                target_store_ids[i : i + STORE_DOWNLOAD_CHUNK_SIZE]
+                for i in range(0, len(target_store_ids), STORE_DOWNLOAD_CHUNK_SIZE)
+            ]
+        else:
+            chunks = [None]
 
-        _, p_count, pr_count = _ingest_files_for_chain(
-            conn,
-            chain_db_id,
-            chain_official_id,
-            store_files=[],
-            price_files=price_files,
-            promo_files=promo_files,
-        )
-        prices_upserted += p_count
-        promos_upserted += pr_count
+        for chunk_idx, store_chunk in enumerate(chunks):
+            remaining_timeout = chain_timeout_sec - (time.monotonic() - started)
+            if remaining_timeout < 15.0:
+                break
+            chunk_dir = work_dir / f"data_{chunk_idx}"
+            try:
+                chunk_limit = (len(store_chunk) * 2) if store_chunk else 4
+                price_files, promo_files, c_errs = await download_price_and_promo_files(
+                    scraper_key,
+                    chunk_dir,
+                    mode=mode,
+                    target_store_ids=store_chunk,
+                    max_files_per_type=chunk_limit,
+                    timeout_sec=min(55.0, remaining_timeout),
+                )
+                data_errs.extend(c_errs)
+
+                _, p_count, pr_count = _ingest_files_for_chain(
+                    conn,
+                    chain_db_id,
+                    chain_official_id,
+                    store_files=[],
+                    price_files=price_files,
+                    promo_files=promo_files,
+                )
+                prices_upserted += p_count
+                promos_upserted += pr_count
+            finally:
+                cleanup_tmpdir(chunk_dir)
 
         all_errs = [*store_errs, *data_errs]
-        if stores_synced == 0 and prices_upserted == 0 and promos_upserted == 0 and all_errs:
+        if stores_synced == 0 and prices_upserted == 0 and promos_upserted == 0:
             status = "failed"
-            error_message = "; ".join(all_errs)[:500]
+            error_message = (
+                "; ".join(all_errs)[:500]
+                if all_errs
+                else 'פורטל הרשת לא החזיר קבצים (ייתכן חסימה משרתי ענן בחו"ל או עומס זמני)'
+            )
         elif all_errs:
             error_message = "; ".join(all_errs)[:500]
 
@@ -366,6 +404,11 @@ async def sync_single_chain(
                 cur.execute("ANALYZE public.store_prices")
             conn.commit()
 
+    except TimeoutError:
+        conn.rollback()
+        status = "failed"
+        error_message = "זמן ההורדה מהרשת הסתיים (Timeout) — ניתן לנסות שוב"
+        logger.warning("Chain sync timed out for %s (run %s)", scraper_key, run_id)
     except Exception as exc:  # noqa: BLE001
         conn.rollback()
         status = "failed"

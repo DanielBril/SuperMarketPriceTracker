@@ -208,6 +208,28 @@ def test_tmp_directory_isolation_and_cleanup() -> None:
     assert not tmp.exists()
 
 
+def test_no_readonly_logging_file_handler_and_compressed_output() -> None:
+    import logging
+
+    from app.ingestion.scraper_runner import (
+        _build_scraper_instance,
+        configure_tmp_scraper_environment,
+    )
+
+    configure_tmp_scraper_environment()
+    il_logger = logging.getLogger("Logger")
+    assert il_logger.handlers
+    assert not any(isinstance(h, logging.FileHandler) for h in il_logger.handlers)
+
+    tmp = make_run_chain_tmpdir("test_run_gz", "KING_STORE")
+    try:
+        scraper = _build_scraper_instance("KING_STORE", tmp)
+        assert scraper.storage_path.extract_gz is False
+        assert str(scraper.assigned_cookie).startswith("/tmp/dumps/")
+    finally:
+        cleanup_tmpdir(tmp)
+
+
 def test_geocoder_local_fallback_without_network() -> None:
     res = geocode_address("הרצל 10", "תל אביב", allow_external=False)
     assert res is not None

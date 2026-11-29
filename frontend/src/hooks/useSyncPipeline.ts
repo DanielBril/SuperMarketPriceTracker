@@ -46,9 +46,9 @@ export function useSyncPipeline() {
           }))
         );
 
-        // Process up to 2 chains concurrently so serverless functions finish fast & safely
+        // Process 1 chain at a time so warm Vercel Fluid Compute instances never contend for 512MB /tmp
         const queue = [...init.chains];
-        const concurrency = 2;
+        const concurrency = 1;
 
         const worker = async () => {
           while (queue.length > 0) {
