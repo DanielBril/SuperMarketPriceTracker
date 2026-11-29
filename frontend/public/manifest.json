@@ -1,0 +1,26 @@
+{
+  "name": "סופר-חכם — השוואת מחירי סופרמרקטים ותכנון קניות",
+  "short_name": "סופר-חכם",
+  "description": "השוואת מחירי סופרמרקטים בישראל, מבצעים חמים ופיצול סל קניות חכם למשפחה",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "dir": "rtl",
+  "lang": "he",
+  "background_color": "#F8FAFC",
+  "theme_color": "#15803D",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    direction: rtl;
+    scroll-behavior: smooth;
+    font-size: 16px;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: #f8fafc;
+    color: #0f172a;
+    overflow-x: hidden;
+    line-height: 1.55;
+  }
+}
+
+@layer components {
+  /* Explicit Favorite Branch Golden Glow highlight from PLAN.md */
+  .favorite-glow-card {
+    @apply border-2 border-amber-400 ring-2 ring-amber-300/60 shadow-[0_0_20px_rgba(251,191,36,0.35)] bg-gradient-to-l from-amber-50/80 to-white;
+  }
+
+  .tap-target {
+    min-height: 48px;
+    min-width: 48px;
+  }
+}

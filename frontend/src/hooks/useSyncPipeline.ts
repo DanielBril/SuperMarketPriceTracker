@@ -1,0 +1,131 @@
+"use client";
+
+import { useCallback, useState } from "react";
+import { api, type SyncCompleteResponse, type SyncStatusResponse } from "@/lib/api";
+
+export interface LiveChainProgress {
+  scraper_key: string;
+  name_he: string;
+  status: "pending" | "running" | "completed" | "failed";
+  stores_synced: number;
+  prices_upserted: number;
+  promos_upserted: number;
+  duration_ms: number | null;
+  error_message: string | null;
+}
+
+export function useSyncPipeline() {
+  const [running, setRunning] = useState(false);
+  const [runId, setRunId] = useState<number | null>(null);
+  const [chainProgress, setChainProgress] = useState<LiveChainProgress[]>([]);
+  const [summary, setSummary] = useState<SyncCompleteResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const startSync = useCallback(
+    async (
+      mode: "smart_radius" | "full" = "smart_radius",
+      onComplete?: (status: SyncStatusResponse) => void
+    ) => {
+      setRunning(true);
+      setError(null);
+      setSummary(null);
+
+      try {
+        const init = await api.syncInit(mode);
+        setRunId(init.run_id);
+        setChainProgress(
+          init.chains.map((c) => ({
+            scraper_key: c.scraper_key,
+            name_he: c.name_he,
+            status: "pending",
+            stores_synced: 0,
+            prices_upserted: 0,
+            promos_upserted: 0,
+            duration_ms: null,
+            error_message: null,
+          }))
+        );
+
+        // Process up to 2 chains concurrently so serverless functions finish fast & safely
+        const queue = [...init.chains];
+        const concurrency = 2;
+
+        const worker = async () => {
+          while (queue.length > 0) {
+            const chain = queue.shift();
+            if (!chain) break;
+
+            setChainProgress((prev) =>
+              prev.map((item) =>
+                item.scraper_key === chain.scraper_key
+                  ? { ...item, status: "running", error_message: null }
+                  : item
+              )
+            );
+
+            try {
+              const res = await api.syncChain(init.run_id, chain.scraper_key);
+              setChainProgress((prev) =>
+                prev.map((item) =>
+                  item.scraper_key === chain.scraper_key
+                    ? {
+                        ...item,
+                        status: res.status,
+                        stores_synced: res.stores_synced,
+                        prices_upserted: res.prices_upserted,
+                        promos_upserted: res.promos_upserted,
+                        duration_ms: res.duration_ms,
+                        error_message: res.error_message,
+                      }
+                    : item
+                )
+              );
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : "שגיאה בסנכרון הרשת";
+              setChainProgress((prev) =>
+                prev.map((item) =>
+                  item.scraper_key === chain.scraper_key
+                    ? { ...item, status: "failed", error_message: msg }
+                    : item
+                )
+              );
+            }
+          }
+        };
+
+        await Promise.all(Array.from({ length: Math.min(concurrency, init.chains.length) }, worker));
+
+        const comp = await api.syncComplete(init.run_id);
+        setSummary(comp);
+
+        const freshStatus = await api.getSyncStatus();
+        if (onComplete) {
+          onComplete(freshStatus);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "שגיאה בהפעלת הסנכרון");
+      } finally {
+        setRunning(false);
+      }
+    },
+    []
+  );
+
+  const completedCount = chainProgress.filter(
+    (c) => c.status === "completed" || c.status === "failed"
+  ).length;
+  const percent =
+    chainProgress.length > 0 ? Math.round((completedCount / chainProgress.length) * 100) : 0;
+
+  return {
+    running,
+    runId,
+    chainProgress,
+    completedCount,
+    totalCount: chainProgress.length,
+    percent,
+    summary,
+    error,
+    startSync,
+  };
+}
