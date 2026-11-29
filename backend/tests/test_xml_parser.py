@@ -383,3 +383,59 @@ def test_batch_upserts_and_sync_endpoints_with_prune(monkeypatch) -> None:
         cur.execute("DELETE FROM public.products WHERE item_code = '7299999900001'")
         cur.execute("DELETE FROM public.sync_runs WHERE id = %s", (run_id,))
         conn.commit()
+
+
+def test_cerberus_interleaving_and_cloud_unavailable_metadata() -> None:
+    from app.ingestion.scraper_runner import CLOUD_BLOCKED_SCRAPER_KEYS
+    from app.ingestion.sync_manager import _interleave_cerberus_chains
+
+    sample = [
+        {"scraper_key": "KING_STORE"},
+        {"scraper_key": "SHUFERSAL"},
+        {"scraper_key": "RAMI_LEVY"},
+        {"scraper_key": "YOHANANOF"},
+        {"scraper_key": "OSHER_AD"},
+        {"scraper_key": "TIV_TAAM"},
+        {"scraper_key": "SHUK_AHIR"},
+    ]
+    interleaved = _interleave_cerberus_chains(sample)
+    keys = [c["scraper_key"] for c in interleaved]
+    assert len(keys) == len(sample)
+    # Non-Cerberus chains should not all be bunched at the beginning
+    assert keys[0] == "KING_STORE"
+    assert keys[1] == "RAMI_LEVY"
+    assert "SHUFERSAL" in keys[2:5]
+
+    client = TestClient(app)
+
+    # /api/chains marks cloud-blocked chains clearly
+    chains_resp = client.get("/api/chains")
+    assert chains_resp.status_code == 200
+    chains_by_key = {c["scraper_key"]: c for c in chains_resp.json()["chains"]}
+    assert chains_by_key["MAHSANI_ASHUK_NEW_SOURCE"]["cloud_unavailable"] is True
+    assert chains_by_key["MAHSANI_ASHUK_NEW_SOURCE"]["unavailable_reason"]
+    assert chains_by_key["RAMI_LEVY"]["cloud_unavailable"] is False
+    assert chains_by_key["RAMI_LEVY"]["is_cerberus"] is True
+
+    # /api/sync/init (Update All) skips cloud-blocked chains automatically
+    init_resp = client.post("/api/sync/init", json={"mode": "smart_radius"})
+    assert init_resp.status_code == 200
+    init_data = init_resp.json()
+    queued_keys = {c["scraper_key"] for c in init_data["chains"]}
+    assert queued_keys.isdisjoint(CLOUD_BLOCKED_SCRAPER_KEYS)
+    assert "RAMI_LEVY" in queued_keys
+    assert "SHUFERSAL" in queued_keys
+
+    # /api/sync/status includes cloud_unavailable flag and puts blocked chains last
+    status_resp = client.get("/api/sync/status")
+    assert status_resp.status_code == 200
+    logs = status_resp.json()["chain_logs"]
+    blocked_flags = [bool(entry["cloud_unavailable"]) for entry in logs]
+    assert blocked_flags == sorted(blocked_flags)
+    assert any(blocked_flags)
+    assert not all(blocked_flags)
+
+    # Clean up test sync_run
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM public.sync_runs WHERE id = %s", (init_data["run_id"],))
+        conn.commit()

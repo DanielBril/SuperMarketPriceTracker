@@ -143,7 +143,7 @@ export function SyncControlPanel({ syncStatus, chains = [], onSyncFinished }: Pr
         id="btn-sync-now"
         type="button"
         disabled={running}
-        onClick={() => startSync(mode, onSyncFinished)}
+        onClick={() => startSync(mode, onSyncFinished, { seedLogs: displayedLogs })}
         className="w-full min-h-[58px] px-6 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 text-white text-lg sm:text-xl font-extrabold shadow-md flex items-center justify-center gap-2.5 transition-colors"
       >
         {running ? (
@@ -197,8 +197,34 @@ export function SyncControlPanel({ syncStatus, chains = [], onSyncFinished }: Pr
           <h3 className="text-sm font-extrabold text-slate-600">פירוט לפי רשת:</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {displayedLogs.map((log) => {
+              const chainMeta = chains.find((c) => c.scraper_key === log.scraper_key);
+              const isUnavailable = Boolean(log.cloud_unavailable ?? chainMeta?.cloud_unavailable);
+              const unavailableReason =
+                log.unavailable_reason ||
+                chainMeta?.unavailable_reason ||
+                'לא זמין כרגע לשליפה אוטומטית (חסימת IP מחו"ל / הגנת אתר)';
               const badge = STATUS_BADGES[log.status];
               const resolvedChainId = log.chain_id ?? chainIdByKey.get(log.scraper_key) ?? null;
+
+              if (isUnavailable) {
+                return (
+                  <div
+                    key={log.scraper_key}
+                    className="rounded-xl border border-slate-200 p-3 flex items-center justify-between gap-2 bg-slate-100/90 opacity-75"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-500 truncate">{log.name_he}</div>
+                      <div className="text-xs text-slate-500" title={unavailableReason}>
+                        {unavailableReason}
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg text-xs font-extrabold shrink-0 bg-slate-200 text-slate-500">
+                      לא זמין כרגע
+                    </span>
+                  </div>
+                );
+              }
+
               return (
                 <div
                   key={log.scraper_key}

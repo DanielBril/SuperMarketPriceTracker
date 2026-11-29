@@ -12,7 +12,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 from urllib.parse import quote
 
 import httpx
@@ -41,6 +41,43 @@ _MULTIPAGE_CHAINS: frozenset[str] = frozenset(
         "CITY_MARKET_SHOPS",
     }
 )
+
+# Chains hosted on the shared Cerberus portal (https://url.retail.publishedprices.co.il / 194.90.26.22)
+CERBERUS_SCRAPER_KEYS: frozenset[str] = frozenset(
+    {
+        "RAMI_LEVY",
+        "YOHANANOF",
+        "OSHER_AD",
+        "TIV_TAAM",
+        "SALACH_DABACH",
+        "STOP_MARKET",
+        "FRESH_MARKET_AND_SUPER_DOSH",
+        "POLIZER",
+        "KESHET",
+    }
+)
+
+# Chains whose official portals currently drop overseas/cloud IPs or block automated probing via WAF
+CLOUD_BLOCKED_SCRAPER_KEYS: frozenset[str] = frozenset(
+    {
+        "VICTORY_NEW_SOURCE",
+        "MAHSANI_ASHUK_NEW_SOURCE",
+        "YAYNO_BITAN_AND_CARREFOUR",
+        "SUPER_PHARM",
+        "NETIV_HASED",
+        "HAZI_HINAM",
+    }
+)
+
+CLOUD_BLOCKED_REASON_HE = 'לא זמין כרגע לשליפה אוטומטית (חסימת IP מחו"ל / הגנת אתר)'
+
+
+def is_cerberus_key(scraper_key: str) -> bool:
+    return scraper_key in CERBERUS_SCRAPER_KEYS
+
+
+def is_cloud_blocked_key(scraper_key: str) -> bool:
+    return scraper_key in CLOUD_BLOCKED_SCRAPER_KEYS
 
 
 def _prevent_readonly_logging_file() -> None:
@@ -419,11 +456,64 @@ def _make_cerberus_client() -> httpx.AsyncClient:
     )
 
 
+class CerberusSession:
+    """Reusable HTTPS session for one Cerberus chain sync (1 login + cached directory listing)."""
+
+    def __init__(self) -> None:
+        self._client: httpx.AsyncClient | None = None
+        self._csrf: str = ""
+        self._creds: tuple[str, str] | None = None
+        self._cached_full_entries: list[dict[str, Any]] | None = None
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+        self._csrf = ""
+        self._creds = None
+        self._cached_full_entries = None
+
+    async def ensure_logged_in(
+        self, username: str, password: str
+    ) -> tuple[httpx.AsyncClient, str]:
+        if self._client is not None and self._csrf and self._creds == (username, password):
+            return self._client, self._csrf
+        if self._client is not None:
+            await self._client.aclose()
+        self._client = _make_cerberus_client()
+        self._csrf = await _cerberus_login(self._client, username, password)
+        self._creds = (username, password)
+        self._cached_full_entries = None
+        return self._client, self._csrf
+
+    async def get_full_dir_entries(
+        self, username: str, password: str
+    ) -> list[dict[str, Any]]:
+        """Fetch PriceFull + PromoFull listings once per chain sync and reuse across chunks."""
+        if self._cached_full_entries is not None and self._creds == (username, password):
+            return self._cached_full_entries
+        client, csrf = await self.ensure_logged_in(username, password)
+        entries: list[dict[str, Any]] = []
+        for q in ("PriceFull", "PromoFull"):
+            entries.extend(
+                await _cerberus_list_dir(client, csrf, search_query=q, max_items=500)
+            )
+        self._cached_full_entries = entries
+        return entries
+
+
 async def _download_cerberus_store_files(
     scraper: Any,
     work_dir: Path,
     *,
     timeout_sec: float,
+    cerberus_session: CerberusSession | None = None,
 ) -> tuple[list[Path], list[str]]:
     """Download the latest Stores XML/GZ file over Cerberus HTTPS (avoids FTP PASV blocks)."""
     storage_dir = work_dir / "files"
@@ -431,19 +521,24 @@ async def _download_cerberus_store_files(
     username = str(getattr(scraper, "ftp_username", ""))
     password = str(getattr(scraper, "ftp_password", ""))
 
+    async def _run_with_session(session: CerberusSession) -> tuple[list[Path], list[str]]:
+        client, csrf = await session.ensure_logged_in(username, password)
+        entries = await _cerberus_list_dir(client, csrf, search_query="Stores", max_items=50)
+        selected = _cerberus_select_latest_entries(
+            entries,
+            prefix="stores",
+            per_store=False,
+        )
+        if not selected:
+            return [], []
+        saved = await _cerberus_download_file(client, selected[0], storage_dir)
+        return [saved], []
+
     async def _run() -> tuple[list[Path], list[str]]:
-        async with _make_cerberus_client() as client:
-            csrf = await _cerberus_login(client, username, password)
-            entries = await _cerberus_list_dir(client, csrf, search_query="Stores", max_items=50)
-            selected = _cerberus_select_latest_entries(
-                entries,
-                prefix="stores",
-                per_store=False,
-            )
-            if not selected:
-                return [], []
-            saved = await _cerberus_download_file(client, selected[0], storage_dir)
-            return [saved], []
+        if cerberus_session is not None:
+            return await _run_with_session(cerberus_session)
+        async with CerberusSession() as owned:
+            return await _run_with_session(owned)
 
     return await asyncio.wait_for(_run(), timeout=timeout_sec)
 
@@ -456,6 +551,7 @@ async def _download_cerberus_price_and_promo_files(
     numeric_ids: list[int],
     max_files_per_type: int | None,
     timeout_sec: float,
+    cerberus_session: CerberusSession | None = None,
 ) -> tuple[list[Path], list[Path], list[str]]:
     """Download strictly the latest Price/Promo files per target store over Cerberus HTTPS."""
     storage_dir = work_dir / "files"
@@ -473,69 +569,78 @@ async def _download_cerberus_price_and_promo_files(
     target_set: set[str] | None = {str(sid) for sid in numeric_ids} if numeric_ids else None
     errors: list[str] = []
 
-    async def _run() -> tuple[list[Path], list[Path], list[str]]:
+    async def _run_with_session(
+        session: CerberusSession,
+    ) -> tuple[list[Path], list[Path], list[str]]:
         price_paths: list[Path] = []
         promo_paths: list[Path] = []
-        async with _make_cerberus_client() as client:
-            csrf = await _cerberus_login(client, username, password)
-            all_entries: list[dict[str, Any]] = []
+        client, csrf = await session.ensure_logged_in(username, password)
+        all_entries: list[dict[str, Any]] = []
 
-            if mode == "hourly_delta" and numeric_ids:
-                current_year = time.gmtime().tm_year
-                for sid in numeric_ids:
-                    padded = str(sid).zfill(3)
+        if mode == "hourly_delta" and numeric_ids:
+            current_year = time.gmtime().tm_year
+            for sid in numeric_ids:
+                padded = str(sid).zfill(3)
+                store_entries = await _cerberus_list_dir(
+                    client,
+                    csrf,
+                    search_query=f"-{padded}-{current_year}",
+                    max_items=100,
+                )
+                if not store_entries and len(padded) == 3:
                     store_entries = await _cerberus_list_dir(
                         client,
                         csrf,
-                        search_query=f"-{padded}-{current_year}",
+                        search_query=f"-{str(sid).zfill(4)}-{current_year}",
                         max_items=100,
                     )
-                    if not store_entries and len(padded) == 3:
-                        store_entries = await _cerberus_list_dir(
-                            client,
-                            csrf,
-                            search_query=f"-{str(sid).zfill(4)}-{current_year}",
-                            max_items=100,
-                        )
-                    all_entries.extend(store_entries)
-            else:
-                # PriceFull/PromoFull typically have <350 files chain-wide: 2 bulk requests list all stores!
-                for q in ("PriceFull", "PromoFull") if mode != "hourly_delta" else ("Price", "Promo"):
-                    all_entries.extend(
-                        await _cerberus_list_dir(client, csrf, search_query=q, max_items=500)
-                    )
+                all_entries.extend(store_entries)
+        elif mode != "hourly_delta":
+            # Cached once per chain sync so multi-chunk downloads never re-query /file/json/dir!
+            all_entries = await session.get_full_dir_entries(username, password)
+        else:
+            for q in ("Price", "Promo"):
+                all_entries.extend(
+                    await _cerberus_list_dir(client, csrf, search_query=q, max_items=500)
+                )
 
-            per_type_cap = max_files_per_type or (len(numeric_ids) if numeric_ids else 5)
-            selected_prices = _cerberus_select_latest_entries(
-                all_entries,
-                prefix=price_prefix,
-                exclude_prefix=price_excl,
-                target_store_ids=target_set,
-                per_store=True,
-                max_entries=per_type_cap,
-            )
-            selected_promos = _cerberus_select_latest_entries(
-                all_entries,
-                prefix=promo_prefix,
-                exclude_prefix=promo_excl,
-                target_store_ids=target_set,
-                per_store=True,
-                max_entries=per_type_cap,
-            )
+        per_type_cap = max_files_per_type or (len(numeric_ids) if numeric_ids else 5)
+        selected_prices = _cerberus_select_latest_entries(
+            all_entries,
+            prefix=price_prefix,
+            exclude_prefix=price_excl,
+            target_store_ids=target_set,
+            per_store=True,
+            max_entries=per_type_cap,
+        )
+        selected_promos = _cerberus_select_latest_entries(
+            all_entries,
+            prefix=promo_prefix,
+            exclude_prefix=promo_excl,
+            target_store_ids=target_set,
+            per_store=True,
+            max_entries=per_type_cap,
+        )
 
-            for fname in selected_prices:
-                try:
-                    price_paths.append(await _cerberus_download_file(client, fname, storage_dir))
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"Download {fname}: {exc}")
+        for fname in selected_prices:
+            try:
+                price_paths.append(await _cerberus_download_file(client, fname, storage_dir))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"Download {fname}: {exc}")
 
-            for fname in selected_promos:
-                try:
-                    promo_paths.append(await _cerberus_download_file(client, fname, storage_dir))
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"Download {fname}: {exc}")
+        for fname in selected_promos:
+            try:
+                promo_paths.append(await _cerberus_download_file(client, fname, storage_dir))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"Download {fname}: {exc}")
 
         return price_paths, promo_paths, errors
+
+    async def _run() -> tuple[list[Path], list[Path], list[str]]:
+        if cerberus_session is not None:
+            return await _run_with_session(cerberus_session)
+        async with CerberusSession() as owned:
+            return await _run_with_session(owned)
 
     return await asyncio.wait_for(_run(), timeout=timeout_sec)
 
@@ -567,6 +672,7 @@ async def download_store_files(
     work_dir: Path,
     *,
     timeout_sec: float = 45.0,
+    cerberus_session: CerberusSession | None = None,
 ) -> tuple[list[Path], list[str]]:
     """Download the latest Stores XML/GZ file for a single chain into work_dir under /tmp."""
     configure_tmp_scraper_environment()
@@ -575,7 +681,12 @@ async def download_store_files(
     scraper = _build_scraper_instance(scraper_key, work_dir)
 
     if _is_cerberus_scraper(scraper):
-        return await _download_cerberus_store_files(scraper, work_dir, timeout_sec=timeout_sec)
+        return await _download_cerberus_store_files(
+            scraper,
+            work_dir,
+            timeout_sec=timeout_sec,
+            cerberus_session=cerberus_session,
+        )
 
     errors = await asyncio.wait_for(
         _run_scrape_iter(
@@ -597,6 +708,7 @@ async def download_price_and_promo_files(
     target_store_ids: list[str] | None = None,
     max_files_per_type: int | None = None,
     timeout_sec: float = 120.0,
+    cerberus_session: CerberusSession | None = None,
 ) -> tuple[list[Path], list[Path], list[str]]:
     """Download compressed Price(Full) and Promo(Full) files for a chain into work_dir under /tmp."""
     configure_tmp_scraper_environment()
@@ -629,6 +741,7 @@ async def download_price_and_promo_files(
             numeric_ids=numeric_ids,
             max_files_per_type=max_files_per_type,
             timeout_sec=timeout_sec,
+            cerberus_session=cerberus_session,
         )
 
     async def _execute() -> None:

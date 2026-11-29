@@ -13,10 +13,15 @@ from psycopg import Connection
 from app.api.settings import load_app_settings
 from app.ingestion.geocoder import geocode_stores_in_db
 from app.ingestion.scraper_runner import (
+    CLOUD_BLOCKED_REASON_HE,
+    CLOUD_BLOCKED_SCRAPER_KEYS,
+    CerberusSession,
     cleanup_tmpdir,
     deduplicate_latest_files,
     download_price_and_promo_files,
     download_store_files,
+    is_cerberus_key,
+    is_cloud_blocked_key,
     make_run_chain_tmpdir,
 )
 from app.ingestion.xml_parser import (
@@ -36,7 +41,7 @@ VALID_SYNC_MODES = frozenset({"smart_radius", "full", "hourly_delta"})
 DEFAULT_SMART_RADIUS_MAX_STORES = 5
 DEFAULT_FULL_MAX_STORES = 10
 DEFAULT_NO_HOME_FALLBACK_STORES = 3
-STORE_DOWNLOAD_CHUNK_SIZE = 5
+STORE_DOWNLOAD_CHUNK_SIZE = 2
 STORES_CACHE_TTL_DAYS = 7
 DELTA_SYNC_FRESHNESS_HOURS = 18
 
@@ -45,6 +50,29 @@ def _iso(dt: Any) -> str | None:
     if isinstance(dt, datetime):
         return dt.isoformat()
     return None
+
+
+def _interleave_cerberus_chains(chains: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Spread non-Cerberus chains evenly between Cerberus chains to reduce 194.90.26.22 burst throttling."""
+    cerb = [c for c in chains if is_cerberus_key(str(c["scraper_key"]))]
+    other = [c for c in chains if not is_cerberus_key(str(c["scraper_key"]))]
+    if not cerb or not other:
+        return list(chains)
+
+    ordered: list[dict[str, Any]] = []
+    # Place 1 non-Cerberus chain before every ~ceil(len(cerb)/len(other)) Cerberus chains
+    step = max(1, (len(cerb) + len(other) - 1) // len(other))
+    c_idx = 0
+    for o_chain in other:
+        ordered.append(o_chain)
+        for _ in range(step):
+            if c_idx < len(cerb):
+                ordered.append(cerb[c_idx])
+                c_idx += 1
+    while c_idx < len(cerb):
+        ordered.append(cerb[c_idx])
+        c_idx += 1
+    return ordered
 
 
 def init_sync_run(
@@ -68,16 +96,19 @@ def init_sync_run(
                 """,
                 (chain_ids,),
             )
+            chains = cur.fetchall()
         else:
             cur.execute(
                 """
                 SELECT id, chain_id, scraper_key, name_he
                 FROM public.chains
                 WHERE enabled = TRUE
+                  AND NOT (scraper_key = ANY(%s::text[]))
                 ORDER BY id ASC
-                """
+                """,
+                (list(CLOUD_BLOCKED_SCRAPER_KEYS),),
             )
-        chains = cur.fetchall()
+            chains = _interleave_cerberus_chains(cur.fetchall())
 
         if not chains:
             raise LookupError("No enabled chains available for sync")
@@ -112,6 +143,7 @@ def init_sync_run(
                 "id": int(c["id"]),
                 "scraper_key": str(c["scraper_key"]),
                 "name_he": str(c["name_he"]),
+                "is_cerberus": is_cerberus_key(str(c["scraper_key"])),
             }
             for c in chains
         ],
@@ -275,7 +307,7 @@ async def sync_single_chain(
     scraper_key: str,
     *,
     max_stores: int | None = None,
-    chain_timeout_sec: float = 180.0,
+    chain_timeout_sec: float = 240.0,
 ) -> dict[str, Any]:
     """Execute serverless-safe ingestion for a single chain inside /tmp with guaranteed cleanup."""
     started = time.monotonic()
@@ -345,110 +377,136 @@ async def sync_single_chain(
     used_incremental_delta = False
 
     try:
-        # Stage 1: Download & ingest nationwide Stores XML (or reuse fresh cached stores in DB)
-        store_errs: list[str] = []
-        if stores_fresh:
-            stores_synced = existing_stores_count
-        else:
-            stores_dir = work_dir / "stores"
-            store_files, store_errs = await download_store_files(
-                scraper_key,
-                stores_dir,
-                timeout_sec=min(60.0, chain_timeout_sec),
-            )
-            if store_files:
-                s_count, _, _ = _ingest_files_for_chain(
-                    conn,
-                    chain_db_id,
-                    chain_official_id,
-                    store_files=store_files,
-                    price_files=[],
-                    promo_files=[],
-                )
-                stores_synced += s_count
-            elif existing_stores_count > 0:
+        async with CerberusSession() as cerb_session:
+            # Stage 1: Download & ingest nationwide Stores XML (or reuse fresh cached stores in DB)
+            store_errs: list[str] = []
+            if stores_fresh:
                 stores_synced = existing_stores_count
-            cleanup_tmpdir(stores_dir)
+            else:
+                stores_dir = work_dir / "stores"
+                try:
+                    store_files, store_errs = await download_store_files(
+                        scraper_key,
+                        stores_dir,
+                        timeout_sec=min(60.0, chain_timeout_sec),
+                        cerberus_session=cerb_session,
+                    )
+                    if store_files:
+                        s_count, _, _ = _ingest_files_for_chain(
+                            conn,
+                            chain_db_id,
+                            chain_official_id,
+                            store_files=store_files,
+                            price_files=[],
+                            promo_files=[],
+                        )
+                        stores_synced += s_count
+                    elif existing_stores_count > 0:
+                        stores_synced = existing_stores_count
+                except TimeoutError:
+                    if existing_stores_count > 0:
+                        stores_synced = existing_stores_count
+                        store_errs.append("הורדת קובץ סניפים התעכבה — נעשה שימוש בסניפים השמורים")
+                    else:
+                        raise
+                finally:
+                    cleanup_tmpdir(stores_dir)
 
-        # Stage 2: Determine target store IDs (radius-filtered & non-blacklisted in smart_radius mode)
-        target_store_ids = _select_target_store_ids_for_chain(
-            conn,
-            chain_db_id,
-            chain_official_id,
-            mode=mode,
-            home_lat=float(home_lat) if home_lat is not None else None,
-            home_lng=float(home_lng) if home_lng is not None else None,
-            sync_radius_km=sync_radius_km,
-            max_stores=max_stores,
-        )
+            # Stage 2: Determine target store IDs (radius-filtered & non-blacklisted in smart_radius mode)
+            target_store_ids = _select_target_store_ids_for_chain(
+                conn,
+                chain_db_id,
+                chain_official_id,
+                mode=mode,
+                home_lat=float(home_lat) if home_lat is not None else None,
+                home_lng=float(home_lng) if home_lng is not None else None,
+                sync_radius_km=sync_radius_km,
+                max_stores=max_stores,
+            )
 
-        # Stage 3: Decide full catalog vs fast incremental hourly delta
-        effective_mode = mode
-        if mode == "hourly_delta":
-            used_incremental_delta = True
-        elif (
-            mode == "smart_radius"
-            and last_synced_at is not None
-            and (now_utc - last_synced_at) <= timedelta(hours=DELTA_SYNC_FRESHNESS_HOURS)
-            and target_store_ids
-        ):
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT COUNT(DISTINCT s.store_id)::INT AS covered
-                    FROM public.stores s
-                    JOIN public.store_prices sp ON sp.store_db_id = s.id
-                    WHERE s.chain_db_id = %s
-                      AND s.store_id = ANY(%s::text[])
-                    """,
-                    (chain_db_id, target_store_ids),
-                )
-                covered = int(cur.fetchone()["covered"])
-            if covered >= max(1, len(target_store_ids) // 2):
-                effective_mode = "hourly_delta"
+            # Stage 3: Decide full catalog vs fast incremental hourly delta
+            effective_mode = mode
+            if mode == "hourly_delta":
                 used_incremental_delta = True
+            elif (
+                mode == "smart_radius"
+                and last_synced_at is not None
+                and (now_utc - last_synced_at) <= timedelta(hours=DELTA_SYNC_FRESHNESS_HOURS)
+                and target_store_ids
+            ):
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT COUNT(DISTINCT s.store_id)::INT AS covered
+                        FROM public.stores s
+                        JOIN public.store_prices sp ON sp.store_db_id = s.id
+                        WHERE s.chain_db_id = %s
+                          AND s.store_id = ANY(%s::text[])
+                        """,
+                        (chain_db_id, target_store_ids),
+                    )
+                    covered = int(cur.fetchone()["covered"])
+                if covered >= max(1, len(target_store_ids) // 2):
+                    effective_mode = "hourly_delta"
+                    used_incremental_delta = True
 
-        # Download & ingest Prices and Promos in small chunks with immediate /tmp cleanup
-        data_errs: list[str] = []
-        if stores_synced == 0 and not target_store_ids:
-            chunks: list[list[str] | None] = []
-        elif target_store_ids:
-            chunks = [
-                target_store_ids[i : i + STORE_DOWNLOAD_CHUNK_SIZE]
-                for i in range(0, len(target_store_ids), STORE_DOWNLOAD_CHUNK_SIZE)
-            ]
-        else:
-            chunks = [None]
+            # Download & ingest Prices and Promos in 2-store chunks with per-chunk timeout isolation
+            data_errs: list[str] = []
+            if stores_synced == 0 and not target_store_ids:
+                chunks: list[list[str] | None] = []
+            elif target_store_ids:
+                chunks = [
+                    target_store_ids[i : i + STORE_DOWNLOAD_CHUNK_SIZE]
+                    for i in range(0, len(target_store_ids), STORE_DOWNLOAD_CHUNK_SIZE)
+                ]
+            else:
+                chunks = [None]
 
-        for chunk_idx, store_chunk in enumerate(chunks):
-            remaining_timeout = chain_timeout_sec - (time.monotonic() - started)
-            if remaining_timeout < 15.0:
-                break
-            chunk_dir = work_dir / f"data_{chunk_idx}"
-            try:
-                chunk_limit = (len(store_chunk) * 2) if store_chunk else 4
-                price_files, promo_files, c_errs = await download_price_and_promo_files(
-                    scraper_key,
-                    chunk_dir,
-                    mode=effective_mode,
-                    target_store_ids=store_chunk,
-                    max_files_per_type=chunk_limit,
-                    timeout_sec=min(110.0, remaining_timeout),
-                )
-                data_errs.extend(c_errs)
+            for chunk_idx, store_chunk in enumerate(chunks):
+                remaining_timeout = chain_timeout_sec - (time.monotonic() - started)
+                if remaining_timeout < 15.0:
+                    if prices_upserted > 0 or promos_upserted > 0:
+                        data_errs.append("הושלם חלקית במסגרת מגבלת הזמן")
+                    break
+                chunk_dir = work_dir / f"data_{chunk_idx}"
+                try:
+                    chunk_limit = (len(store_chunk) * 2) if store_chunk else 4
+                    price_files, promo_files, c_errs = await download_price_and_promo_files(
+                        scraper_key,
+                        chunk_dir,
+                        mode=effective_mode,
+                        target_store_ids=store_chunk,
+                        max_files_per_type=chunk_limit,
+                        timeout_sec=min(75.0, remaining_timeout),
+                        cerberus_session=cerb_session,
+                    )
+                    data_errs.extend(c_errs)
 
-                _, p_count, pr_count = _ingest_files_for_chain(
-                    conn,
-                    chain_db_id,
-                    chain_official_id,
-                    store_files=[],
-                    price_files=price_files,
-                    promo_files=promo_files,
-                )
-                prices_upserted += p_count
-                promos_upserted += pr_count
-            finally:
-                cleanup_tmpdir(chunk_dir)
+                    _, p_count, pr_count = _ingest_files_for_chain(
+                        conn,
+                        chain_db_id,
+                        chain_official_id,
+                        store_files=[],
+                        price_files=price_files,
+                        promo_files=promo_files,
+                    )
+                    prices_upserted += p_count
+                    promos_upserted += pr_count
+                except TimeoutError:
+                    conn.rollback()
+                    if prices_upserted > 0 or promos_upserted > 0:
+                        data_errs.append("חלק מהסניפים התעכבו (Timeout) — שאר הסניפים נשמרו")
+                        logger.warning(
+                            "Chunk %s timed out for %s (run %s); keeping %s already-saved prices",
+                            chunk_idx,
+                            scraper_key,
+                            run_id,
+                            prices_upserted,
+                        )
+                        break
+                    raise
+                finally:
+                    cleanup_tmpdir(chunk_dir)
 
         all_errs = [*store_errs, *data_errs]
         nothing_fetched = prices_upserted == 0 and promos_upserted == 0
@@ -477,8 +535,12 @@ async def sync_single_chain(
 
     except TimeoutError:
         conn.rollback()
-        status = "failed"
-        error_message = "זמן ההורדה מהרשת הסתיים (Timeout) — ניתן לנסות שוב"
+        if prices_upserted > 0 or promos_upserted > 0:
+            status = "completed"
+            error_message = "חלק מהסניפים התעכבו (Timeout) — שאר הסניפים נשמרו"
+        else:
+            status = "failed"
+            error_message = "זמן ההורדה מהרשת הסתיים (Timeout) — ניתן לנסות שוב"
         logger.warning("Chain sync timed out for %s (run %s)", scraper_key, run_id)
     except Exception as exc:  # noqa: BLE001
         conn.rollback()
@@ -688,58 +750,70 @@ def get_sync_status(conn: Connection[Any]) -> dict[str, Any]:
                 "prices_count": int(latest["prices_count"]),
                 "promos_count": int(latest["promos_count"]),
             }
-            cur.execute(
-                """
-                SELECT
-                    c.id AS chain_id,
-                    c.scraper_key,
-                    c.name_he,
-                    COALESCE(l.status, 'pending') AS status,
-                    COALESCE(l.stores_synced, 0) AS stores_synced,
-                    COALESCE(l.prices_upserted, 0) AS prices_upserted,
-                    COALESCE(l.promos_upserted, 0) AS promos_upserted,
-                    l.error_message,
-                    l.duration_ms,
-                    l.updated_at
-                FROM public.chains c
-                LEFT JOIN LATERAL (
-                    SELECT
-                        status,
-                        stores_synced,
-                        prices_upserted,
-                        promos_upserted,
-                        error_message,
-                        duration_ms,
-                        updated_at
-                    FROM public.sync_chain_logs
-                    WHERE scraper_key = c.scraper_key
-                    ORDER BY updated_at DESC, id DESC
-                    LIMIT 1
-                ) l ON TRUE
-                WHERE c.enabled = TRUE
-                ORDER BY c.id ASC
-                """
-            )
-            for row in cur.fetchall():
-                chain_logs.append(
-                    {
-                        "chain_id": int(row["chain_id"]),
-                        "scraper_key": str(row["scraper_key"]),
-                        "name_he": str(row["name_he"]),
-                        "status": str(row["status"]),
-                        "stores_synced": int(row["stores_synced"]),
-                        "prices_upserted": int(row["prices_upserted"]),
-                        "promos_upserted": int(row["promos_upserted"]),
-                        "error_message": row["error_message"],
-                        "duration_ms": row["duration_ms"],
-                        "updated_at": _iso(row["updated_at"]),
-                    }
-                )
 
         cur.execute(
             """
             SELECT
-                (SELECT COUNT(*)::INT FROM public.chains WHERE enabled = TRUE) AS chains_enabled,
+                c.id AS chain_id,
+                c.scraper_key,
+                c.name_he,
+                COALESCE(l.status, 'pending') AS status,
+                COALESCE(l.stores_synced, 0) AS stores_synced,
+                COALESCE(l.prices_upserted, 0) AS prices_upserted,
+                COALESCE(l.promos_upserted, 0) AS promos_upserted,
+                l.error_message,
+                l.duration_ms,
+                l.updated_at
+            FROM public.chains c
+            LEFT JOIN LATERAL (
+                SELECT
+                    status,
+                    stores_synced,
+                    prices_upserted,
+                    promos_upserted,
+                    error_message,
+                    duration_ms,
+                    updated_at
+                FROM public.sync_chain_logs
+                WHERE scraper_key = c.scraper_key
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 1
+            ) l ON TRUE
+            WHERE c.enabled = TRUE
+            ORDER BY (c.scraper_key = ANY(%s::text[])) ASC, c.id ASC
+            """,
+            (list(CLOUD_BLOCKED_SCRAPER_KEYS),),
+        )
+        for row in cur.fetchall():
+            sk = str(row["scraper_key"])
+            blocked = is_cloud_blocked_key(sk)
+            chain_logs.append(
+                {
+                    "chain_id": int(row["chain_id"]),
+                    "scraper_key": sk,
+                    "name_he": str(row["name_he"]),
+                    "status": str(row["status"]),
+                    "stores_synced": int(row["stores_synced"]),
+                    "prices_upserted": int(row["prices_upserted"]),
+                    "promos_upserted": int(row["promos_upserted"]),
+                    "error_message": None if blocked else row["error_message"],
+                    "duration_ms": row["duration_ms"],
+                    "updated_at": _iso(row["updated_at"]),
+                    "cloud_unavailable": blocked,
+                    "unavailable_reason": CLOUD_BLOCKED_REASON_HE if blocked else None,
+                    "is_cerberus": is_cerberus_key(sk),
+                }
+            )
+
+        cur.execute(
+            """
+            SELECT
+                (
+                    SELECT COUNT(*)::INT
+                    FROM public.chains
+                    WHERE enabled = TRUE
+                      AND NOT (scraper_key = ANY(%s::text[]))
+                ) AS chains_enabled,
                 (SELECT COUNT(*)::INT FROM public.stores) AS stores,
                 (SELECT COUNT(*)::INT FROM public.products) AS products,
                 (SELECT COUNT(*)::INT FROM public.store_prices) AS store_prices,
@@ -749,7 +823,8 @@ def get_sync_status(conn: Connection[Any]) -> dict[str, Any]:
                     WHERE (start_date IS NULL OR start_date <= NOW())
                       AND (end_date IS NULL OR end_date >= NOW())
                 ) AS active_promos
-            """
+            """,
+            (list(CLOUD_BLOCKED_SCRAPER_KEYS),),
         )
         stats_row = cur.fetchone()
 

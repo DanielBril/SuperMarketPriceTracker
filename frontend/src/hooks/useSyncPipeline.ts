@@ -14,7 +14,12 @@ export interface LiveChainProgress {
   duration_ms: number | null;
   error_message: string | null;
   used_delta?: boolean;
+  cloud_unavailable?: boolean;
+  unavailable_reason?: string | null;
+  is_cerberus?: boolean;
 }
+
+const CERBERUS_COOLDOWN_MS = 4000;
 
 export function useSyncPipeline() {
   const [running, setRunning] = useState(false);
@@ -57,6 +62,7 @@ export function useSyncPipeline() {
                 promos_upserted: 0,
                 duration_ms: null,
                 error_message: null,
+                is_cerberus: c.is_cerberus,
               }));
             }
             const next = base.map((item) =>
@@ -80,35 +86,49 @@ export function useSyncPipeline() {
                   promos_upserted: 0,
                   duration_ms: null,
                   error_message: null,
+                  is_cerberus: c.is_cerberus,
                 });
               }
             }
             return next;
           });
         } else {
-          setChainProgress(
-            init.chains.map((c) => ({
+          const unavailableSeeds = (options?.seedLogs || []).filter(
+            (item) => item.cloud_unavailable
+          );
+          setChainProgress([
+            ...init.chains.map((c) => ({
               chain_id: c.id,
               scraper_key: c.scraper_key,
               name_he: c.name_he,
-              status: "pending",
+              status: "pending" as const,
               stores_synced: 0,
               prices_upserted: 0,
               promos_upserted: 0,
               duration_ms: null,
               error_message: null,
-            }))
-          );
+              cloud_unavailable: false,
+              is_cerberus: c.is_cerberus,
+            })),
+            ...unavailableSeeds,
+          ]);
         }
 
         // Process 1 chain at a time so warm Vercel Fluid Compute instances never contend for 512MB /tmp
         const queue = [...init.chains];
         const concurrency = 1;
+        let prevWasCerberus = false;
 
         const worker = async () => {
           while (queue.length > 0) {
             const chain = queue.shift();
             if (!chain) break;
+
+            // Give shared Cerberus server (194.90.26.22) a brief cooldown between back-to-back Cerberus chains
+            if (!isSingleChain && prevWasCerberus && chain.is_cerberus) {
+              await new Promise((resolve) => setTimeout(resolve, CERBERUS_COOLDOWN_MS));
+            }
+            prevWasCerberus = Boolean(chain.is_cerberus);
 
             setChainProgress((prev) =>
               prev.map((item) =>
@@ -167,18 +187,19 @@ export function useSyncPipeline() {
     []
   );
 
-  const completedCount = chainProgress.filter(
+  const activeProgress = chainProgress.filter((c) => !c.cloud_unavailable);
+  const completedCount = activeProgress.filter(
     (c) => c.status === "completed" || c.status === "failed"
   ).length;
   const percent =
-    chainProgress.length > 0 ? Math.round((completedCount / chainProgress.length) * 100) : 0;
+    activeProgress.length > 0 ? Math.round((completedCount / activeProgress.length) * 100) : 0;
 
   return {
     running,
     runId,
     chainProgress,
     completedCount,
-    totalCount: chainProgress.length,
+    totalCount: activeProgress.length,
     percent,
     summary,
     error,

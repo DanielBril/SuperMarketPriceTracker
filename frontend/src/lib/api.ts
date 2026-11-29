@@ -251,6 +251,9 @@ export interface ChainInfo {
   last_synced_at: string | null;
   last_error: string | null;
   stores_count: number;
+  cloud_unavailable?: boolean;
+  unavailable_reason?: string | null;
+  is_cerberus?: boolean;
 }
 
 export interface AppSettings {
@@ -286,6 +289,9 @@ export interface SyncChainLog {
   duration_ms: number | null;
   updated_at: string | null;
   used_delta?: boolean;
+  cloud_unavailable?: boolean;
+  unavailable_reason?: string | null;
+  is_cerberus?: boolean;
 }
 
 export interface SyncStatusResponse {
@@ -315,7 +321,7 @@ export interface SyncInitResponse {
   run_id: number;
   mode: string;
   status: string;
-  chains: Array<{ id: number; scraper_key: string; name_he: string }>;
+  chains: Array<{ id: number; scraper_key: string; name_he: string; is_cerberus?: boolean }>;
 }
 
 export interface SyncChainResult {

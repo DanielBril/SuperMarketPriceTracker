@@ -175,46 +175,85 @@ export default function SyncAndSettingsPage() {
         aria-label="רשתות שיווק פעילות"
         className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-6 space-y-4"
       >
-        <div className="flex items-center gap-2">
-          <Store className="w-6 h-6 text-[#15803D]" />
-          <h2 className="text-xl font-extrabold text-slate-900">
-            רשתות שיווק פעילות ({chains.filter((c) => c.enabled).length} / {chains.length})
-          </h2>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+          <div className="flex items-center gap-2">
+            <Store className="w-6 h-6 text-[#15803D]" />
+            <h2 className="text-xl font-extrabold text-slate-900">
+              רשתות שיווק פעילות (
+              {chains.filter((c) => c.enabled && !c.cloud_unavailable).length} /{" "}
+              {chains.filter((c) => !c.cloud_unavailable).length} זמינות)
+            </h2>
+          </div>
+          {chains.some((c) => c.cloud_unavailable) && (
+            <span className="text-xs font-semibold text-slate-500">
+              {chains.filter((c) => c.cloud_unavailable).length} רשתות אינן זמינות כרגע לשליפה משרתי ענן
+            </span>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {chains.map((chain) => (
-            <button
-              key={chain.id}
-              type="button"
-              role="switch"
-              aria-checked={chain.enabled}
-              onClick={() => handleToggleChain(chain)}
-              className={`min-h-[60px] p-3.5 rounded-xl border-2 text-right flex items-center justify-between gap-3 transition-all ${
-                chain.enabled
-                  ? "border-green-300 bg-green-50/50"
-                  : "border-slate-200 bg-slate-50 opacity-65"
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="font-extrabold text-base text-slate-900 truncate">
-                  {chain.name_he}
-                </div>
-                <div className="text-xs text-slate-500">
-                  {chain.stores_count} סניפים · {formatRelativeDate(chain.last_synced_at)}
-                </div>
-              </div>
-              <span
-                className={`px-2.5 py-1 rounded-full text-xs font-extrabold shrink-0 ${
-                  chain.enabled
-                    ? "bg-[#15803D] text-white"
-                    : "bg-slate-300 text-slate-700"
-                }`}
-              >
-                {chain.enabled ? "פעילה" : "כבויה"}
-              </span>
-            </button>
-          ))}
+          {[...chains]
+            .sort((a, b) => Number(Boolean(a.cloud_unavailable)) - Number(Boolean(b.cloud_unavailable)))
+            .map((chain) => {
+              if (chain.cloud_unavailable) {
+                return (
+                  <div
+                    key={chain.id}
+                    aria-disabled="true"
+                    title={
+                      chain.unavailable_reason ||
+                      'לא זמין כרגע לשליפה אוטומטית (חסימת IP מחו"ל / הגנת אתר)'
+                    }
+                    className="min-h-[60px] p-3.5 rounded-xl border-2 border-slate-200 bg-slate-100/90 text-right flex items-center justify-between gap-3 opacity-75 cursor-not-allowed"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-extrabold text-base text-slate-500 truncate">
+                        {chain.name_he}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        לא זמין כרגע לשליפה (חסימת IP מחו&quot;ל)
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full text-xs font-extrabold shrink-0 bg-slate-200 text-slate-500">
+                      לא זמין כרגע
+                    </span>
+                  </div>
+                );
+              }
+
+              return (
+                <button
+                  key={chain.id}
+                  type="button"
+                  role="switch"
+                  aria-checked={chain.enabled}
+                  onClick={() => handleToggleChain(chain)}
+                  className={`min-h-[60px] p-3.5 rounded-xl border-2 text-right flex items-center justify-between gap-3 transition-all ${
+                    chain.enabled
+                      ? "border-green-300 bg-green-50/50"
+                      : "border-slate-200 bg-slate-50 opacity-65"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-base text-slate-900 truncate">
+                      {chain.name_he}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {chain.stores_count} סניפים · {formatRelativeDate(chain.last_synced_at)}
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-xs font-extrabold shrink-0 ${
+                      chain.enabled
+                        ? "bg-[#15803D] text-white"
+                        : "bg-slate-300 text-slate-700"
+                    }`}
+                  >
+                    {chain.enabled ? "פעילה" : "כבויה"}
+                  </span>
+                </button>
+              );
+            })}
         </div>
       </section>
     </div>

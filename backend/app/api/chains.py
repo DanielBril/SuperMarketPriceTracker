@@ -10,6 +10,11 @@ from psycopg import Connection
 from pydantic import BaseModel
 
 from app.db.connection import get_db
+from app.ingestion.scraper_runner import (
+    CLOUD_BLOCKED_REASON_HE,
+    is_cerberus_key,
+    is_cloud_blocked_key,
+)
 
 router = APIRouter(prefix="/api/chains", tags=["chains"])
 
@@ -22,15 +27,20 @@ def _serialize_chain(row: dict[str, Any]) -> dict[str, Any]:
     last_synced = row.get("last_synced_at")
     if isinstance(last_synced, datetime):
         last_synced = last_synced.isoformat()
+    scraper_key = str(row["scraper_key"])
+    blocked = is_cloud_blocked_key(scraper_key)
     return {
         "id": row["id"],
         "chain_id": row["chain_id"],
-        "scraper_key": row["scraper_key"],
+        "scraper_key": scraper_key,
         "name_he": row["name_he"],
         "enabled": bool(row["enabled"]),
         "last_synced_at": last_synced,
         "last_error": row["last_error"],
         "stores_count": int(row["stores_count"]),
+        "cloud_unavailable": blocked,
+        "unavailable_reason": CLOUD_BLOCKED_REASON_HE if blocked else None,
+        "is_cerberus": is_cerberus_key(scraper_key),
     }
 
 
