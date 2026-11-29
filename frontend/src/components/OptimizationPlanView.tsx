@@ -21,6 +21,7 @@ import {
 import { buildWhatsAppUrl, formatWhatsAppShoppingPlan } from "@/lib/whatsapp";
 import type { RadiusOption, UserLocation } from "@/hooks/useLocation";
 import { ProductImage } from "@/components/ProductImage";
+import { ProductDetailModal, type ProductModalData } from "@/components/ProductDetailModal";
 
 const MAX_STORES_OPTIONS: Array<{ value: number | null; label: string }> = [
   { value: 1, label: "1 סניף" },
@@ -50,6 +51,7 @@ export function OptimizationPlanView({
   const [plan, setPlan] = useState<OptimizeResponse | null>(null);
   const [checkedInStore, setCheckedInStore] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
+  const [modalData, setModalData] = useState<ProductModalData | null>(null);
 
   const handleOptimize = async () => {
     if (selectedCount === 0) {
@@ -311,12 +313,41 @@ export function OptimizationPlanView({
                 {store.items.map((item) => {
                   const key = `${store.store_db_id}-${item.list_item_id}`;
                   const done = Boolean(checkedInStore[key]);
+                  const openItemModal = () =>
+                    setModalData({
+                      itemCode: item.matched_item_code,
+                      productName: item.matched_name || item.label,
+                      chainName: store.chain_name,
+                      storeName: store.store_name,
+                      address: store.address,
+                      city: store.city,
+                      distanceKm: store.distance_km,
+                      lat: store.lat,
+                      lng: store.lng,
+                      regularPrice: item.quantity > 0 ? item.regular_total / item.quantity : item.regular_total,
+                      effectivePrice: item.effective_unit_price,
+                      isFavorite: store.is_favorite,
+                      appliedPromo: item.applied_promo,
+                      availablePromos: item.available_promos,
+                    });
                   return (
-                    <li key={key} className="py-2.5">
+                    <li key={key} className="py-2.5 flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        aria-label={`הצג תמונה מוגדלת ומבצעים עבור ${item.matched_name || item.label}`}
+                        onClick={openItemModal}
+                        className="shrink-0 rounded-xl hover:ring-2 hover:ring-[#15803D] transition-all cursor-pointer"
+                      >
+                        <ProductImage
+                          itemCode={item.matched_item_code}
+                          alt={item.matched_name || item.label}
+                          size="sm"
+                        />
+                      </button>
                       <button
                         type="button"
                         onClick={() => toggleChecklistItem(key)}
-                        className={`w-full min-h-[48px] flex items-center justify-between gap-3 text-right transition-opacity ${
+                        className={`flex-1 min-w-0 min-h-[48px] flex items-center justify-between gap-3 text-right transition-opacity ${
                           done ? "opacity-50 line-through" : ""
                         }`}
                       >
@@ -330,11 +361,6 @@ export function OptimizationPlanView({
                           >
                             {done && <Check className="w-4 h-4 stroke-[3]" />}
                           </span>
-                          <ProductImage
-                            itemCode={item.matched_item_code}
-                            alt={item.matched_name || item.label}
-                            size="sm"
-                          />
                           <div className="min-w-0">
                             <div className="font-bold text-slate-900 text-base">
                               {item.label} × {item.quantity}
@@ -390,6 +416,8 @@ export function OptimizationPlanView({
           )}
         </div>
       )}
+
+      <ProductDetailModal data={modalData} onClose={() => setModalData(null)} />
     </section>
   );
 }

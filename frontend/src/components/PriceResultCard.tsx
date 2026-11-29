@@ -1,6 +1,6 @@
 "use client";
 
-import { Ban, Barcode, MapPin, Navigation, Plus, Star, Tag } from "lucide-react";
+import { Ban, Barcode, MapPin, Navigation, Plus, Star, Tag, ZoomIn } from "lucide-react";
 import {
   formatNis,
   formatRelativeDate,
@@ -14,6 +14,7 @@ interface Props {
   item: ProductSearchResultItem;
   extraBranchesInChain?: number;
   showCompareBarcode?: boolean;
+  onOpenDetails?: (item: ProductSearchResultItem) => void;
   onCompareBarcode?: (item: ProductSearchResultItem) => void;
   onAddToList: (item: ProductSearchResultItem) => void;
   onToggleFavorite: (item: ProductSearchResultItem) => void;
@@ -24,6 +25,7 @@ export function PriceResultCard({
   item,
   extraBranchesInChain = 0,
   showCompareBarcode = false,
+  onOpenDetails,
   onCompareBarcode,
   onAddToList,
   onToggleFavorite,
@@ -81,54 +83,69 @@ export function PriceResultCard({
         </div>
       )}
 
-      {/* Main Content: Product Image + Branch Info + Big Price */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-start gap-3.5 min-w-0">
-          <ProductImage
-            itemCode={item.item_code}
-            alt={item.item_name}
-            cachedImageUrl={item.image_url}
-            size="md"
-          />
-          <div className="space-y-1 min-w-0">
-            <h3 className="text-xl font-extrabold text-slate-900 leading-snug">
-              {item.store_name}
-            </h3>
-            <p className="text-base text-slate-700 font-medium">{item.item_name}</p>
-            {(item.address || item.city) && (
-              <p className="text-sm text-slate-500">
-                {[item.address, item.city].filter(Boolean).join(", ")}
+      {/* Main Content (clickable to open high-res image & discount modal) */}
+      <button
+        type="button"
+        onClick={() => onOpenDetails?.(item)}
+        className="w-full text-right group rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] cursor-pointer"
+        aria-label={`פתח תמונה מוגדלת ופרטי מבצע עבור ${item.item_name}`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="relative shrink-0">
+              <ProductImage
+                itemCode={item.item_code}
+                alt={item.item_name}
+                cachedImageUrl={item.image_url}
+                size="md"
+              />
+              <span
+                aria-hidden="true"
+                className="absolute -bottom-1.5 -left-1.5 w-6 h-6 rounded-full bg-white border border-slate-300 shadow-sm flex items-center justify-center text-slate-600 group-hover:bg-[#15803D] group-hover:text-white group-hover:border-[#15803D] transition-colors"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </span>
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h3 className="text-xl font-extrabold text-slate-900 leading-snug group-hover:text-[#15803D] transition-colors">
+                {item.store_name}
+              </h3>
+              <p className="text-base text-slate-700 font-medium">{item.item_name}</p>
+              {(item.address || item.city) && (
+                <p className="text-sm text-slate-500">
+                  {[item.address, item.city].filter(Boolean).join(", ")}
+                </p>
+              )}
+              <p className="text-xs text-slate-400">
+                עודכן: {formatRelativeDate(item.updated_at)} · ברקוד: {item.item_code} · לחץ לפרטים ותמונה
               </p>
-            )}
-            <p className="text-xs text-slate-400">
-              עודכן: {formatRelativeDate(item.updated_at)} · ברקוד: {item.item_code}
-            </p>
+            </div>
           </div>
-        </div>
 
-        {/* Price Block */}
-        <div className="flex sm:flex-col items-baseline sm:items-end justify-between sm:justify-center gap-1 shrink-0 bg-slate-50 sm:bg-transparent p-3 sm:p-0 rounded-xl">
-          <div className="flex items-baseline gap-2">
-            {hasPromoDiscount && (
-              <span className="text-base text-slate-400 line-through font-semibold">
-                {formatNis(item.regular_price)}
+          {/* Price Block */}
+          <div className="flex sm:flex-col items-baseline sm:items-end justify-between sm:justify-center gap-1 shrink-0 bg-slate-50 sm:bg-transparent p-3 sm:p-0 rounded-xl">
+            <div className="flex items-baseline gap-2">
+              {hasPromoDiscount && (
+                <span className="text-base text-slate-400 line-through font-semibold">
+                  {formatNis(item.regular_price)}
+                </span>
+              )}
+              <span
+                className={`text-3xl font-extrabold tracking-tight ${
+                  item.is_cheapest ? "text-[#15803D]" : "text-slate-900"
+                }`}
+              >
+                {formatNis(item.effective_price)}
+              </span>
+            </div>
+            {item.unit_price !== null && (
+              <span className="text-xs text-slate-500">
+                מחיר ליחידת מידה: {formatNis(item.unit_price)}
               </span>
             )}
-            <span
-              className={`text-3xl font-extrabold tracking-tight ${
-                item.is_cheapest ? "text-[#15803D]" : "text-slate-900"
-              }`}
-            >
-              {formatNis(item.effective_price)}
-            </span>
           </div>
-          {item.unit_price !== null && (
-            <span className="text-xs text-slate-500">
-              מחיר ליחידת מידה: {formatNis(item.unit_price)}
-            </span>
-          )}
         </div>
-      </div>
+      </button>
 
       {/* Active Promos / Tips */}
       {(item.applied_promo || item.available_promos.length > 0) && (

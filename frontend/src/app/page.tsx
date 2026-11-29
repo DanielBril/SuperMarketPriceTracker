@@ -14,6 +14,7 @@ import { useLocation } from "@/hooks/useLocation";
 import { LocationRadiusBar } from "@/components/LocationRadiusBar";
 import { ProductSearchInput } from "@/components/ProductSearchInput";
 import { PriceResultCard } from "@/components/PriceResultCard";
+import { ProductDetailModal, type ProductModalData } from "@/components/ProductDetailModal";
 
 interface ToastState {
   message: string;
@@ -41,6 +42,7 @@ export default function ProductSearchPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ProductSearchResponse | null>(null);
+  const [selectedItem, setSelectedItem] = useState<ProductSearchResultItem | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   useEffect(() => {
@@ -358,6 +360,7 @@ export default function ProductSearchPage() {
                 item={item}
                 extraBranchesInChain={extraBranchesByStoreId.get(item.store_db_id) || 0}
                 showCompareBarcode={hasMixedBarcodes}
+                onOpenDetails={setSelectedItem}
                 onCompareBarcode={handleCompareBarcode}
                 onAddToList={handleAddToList}
                 onToggleFavorite={handleToggleFavorite}
@@ -427,6 +430,41 @@ export default function ProductSearchPage() {
           </div>
         </div>
       )}
+
+      {/* Product Detail & High-Res Image Modal */}
+      <ProductDetailModal
+        data={
+          selectedItem
+            ? ({
+                itemCode: selectedItem.item_code,
+                productName: selectedItem.item_name,
+                cachedImageUrl: selectedItem.image_url,
+                chainName: selectedItem.chain_name,
+                storeName: selectedItem.store_name,
+                address: selectedItem.address,
+                city: selectedItem.city,
+                distanceKm: selectedItem.distance_km,
+                lat: selectedItem.lat,
+                lng: selectedItem.lng,
+                regularPrice: selectedItem.regular_price,
+                effectivePrice: selectedItem.effective_price,
+                unitPrice: selectedItem.unit_price,
+                updatedAt: selectedItem.updated_at,
+                appliedPromo: selectedItem.applied_promo,
+                availablePromos: selectedItem.available_promos,
+                isFavorite: selectedItem.is_favorite,
+                isCheapest: selectedItem.is_cheapest,
+              } satisfies ProductModalData)
+            : null
+        }
+        onClose={() => setSelectedItem(null)}
+        onAddToList={selectedItem ? () => handleAddToList(selectedItem) : undefined}
+        onCompareBarcode={
+          selectedItem && hasMixedBarcodes
+            ? () => handleCompareBarcode(selectedItem)
+            : undefined
+        }
+      />
 
       {/* Undo / Feedback Toast */}
       {toast && (

@@ -21,6 +21,7 @@ import {
 } from "@/lib/api";
 import type { RadiusOption, UserLocation } from "@/hooks/useLocation";
 import { ProductImage } from "@/components/ProductImage";
+import { ProductDetailModal, type ProductModalData } from "@/components/ProductDetailModal";
 
 interface Props {
   location: UserLocation;
@@ -47,6 +48,10 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
   const [innerQuery, setInnerQuery] = useState("");
   const [sortBy, setSortBy] = useState<"discount_pct" | "savings_nis" | "price">("discount_pct");
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [modalEntry, setModalEntry] = useState<{
+    data: ProductModalData;
+    deal: BranchPromoItem;
+  } | null>(null);
 
   useEffect(() => {
     if (!toastMsg) return;
@@ -312,9 +317,39 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
                 {/* Top 4 Deals Preview */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {branch.top_promos.slice(0, 4).map((deal) => (
-                    <div
+                    <button
                       key={`${deal.promotion_id}-${deal.item_code}`}
-                      className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between gap-2.5"
+                      type="button"
+                      onClick={() =>
+                        setModalEntry({
+                          deal,
+                          data: {
+                            itemCode: deal.item_code,
+                            productName: deal.product_name,
+                            chainName: branch.chain_name,
+                            storeName: branch.store_name,
+                            address: branch.address,
+                            city: branch.city,
+                            distanceKm: branch.distance_km,
+                            lat: branch.lat,
+                            lng: branch.lng,
+                            regularPrice: deal.regular_price,
+                            effectivePrice: deal.promo_unit_price,
+                            discountPct: deal.discount_pct,
+                            savingsNis: deal.savings_nis,
+                            isFavorite: branch.is_favorite,
+                            appliedPromo: {
+                              promotion_id: deal.promotion_id,
+                              description: deal.description || "מבצע פעיל",
+                              min_qty: deal.min_qty,
+                              max_qty: deal.max_qty,
+                              club_only: deal.club_only,
+                              end_date: deal.end_date,
+                            },
+                          },
+                        })
+                      }
+                      className="rounded-xl bg-slate-50 hover:bg-emerald-50/50 hover:border-emerald-300 border border-slate-200 p-3 flex items-center justify-between gap-2.5 text-right transition-colors cursor-pointer"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <ProductImage
@@ -339,7 +374,7 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
                           {formatNis(deal.promo_unit_price)}
                         </div>
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
 
@@ -442,9 +477,38 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
                   {branchData.promotions.map((deal) => (
                     <article
                       key={`${deal.promotion_id}-${deal.item_code}`}
-                      className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-col justify-between gap-3"
+                      className="bg-white rounded-2xl border border-slate-200 hover:border-slate-300 shadow-sm p-4 flex flex-col justify-between gap-3 transition-colors"
                     >
-                      <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setModalEntry({
+                            deal,
+                            data: {
+                              itemCode: deal.item_code,
+                              productName: deal.product_name,
+                              chainName: branchData.store.chain_name,
+                              storeName: branchData.store.store_name,
+                              address: branchData.store.address,
+                              city: branchData.store.city,
+                              regularPrice: deal.regular_price,
+                              effectivePrice: deal.promo_unit_price,
+                              discountPct: deal.discount_pct,
+                              savingsNis: deal.savings_nis,
+                              isFavorite: branchData.store.is_favorite,
+                              appliedPromo: {
+                                promotion_id: deal.promotion_id,
+                                description: deal.description || "מבצע פעיל",
+                                min_qty: deal.min_qty,
+                                max_qty: deal.max_qty,
+                                club_only: deal.club_only,
+                                end_date: deal.end_date,
+                              },
+                            },
+                          })
+                        }
+                        className="space-y-2 text-right w-full cursor-pointer group"
+                      >
                         <div className="flex items-start gap-3">
                           <ProductImage
                             itemCode={deal.item_code}
@@ -453,7 +517,7 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
                           />
                           <div className="space-y-2 flex-1 min-w-0">
                             <div className="flex items-start justify-between gap-2">
-                              <h3 className="text-lg font-extrabold text-slate-900 leading-snug">
+                              <h3 className="text-lg font-extrabold text-slate-900 group-hover:text-[#15803D] leading-snug transition-colors">
                                 {deal.product_name}
                               </h3>
                               <span className="px-2.5 py-1 rounded-xl bg-[#D97706] text-white font-extrabold text-sm shrink-0">
@@ -488,10 +552,10 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
                         </div>
                         {deal.end_date && (
                           <p className="text-xs text-slate-500">
-                            בתוקף עד: {formatRelativeDate(deal.end_date)}
+                            בתוקף עד: {formatRelativeDate(deal.end_date)} · לחץ לפרטים ותמונה
                           </p>
                         )}
-                      </div>
+                      </button>
 
                       <button
                         type="button"
@@ -509,6 +573,12 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
           )}
         </section>
       )}
+
+      <ProductDetailModal
+        data={modalEntry?.data || null}
+        onClose={() => setModalEntry(null)}
+        onAddToList={modalEntry ? () => handleAddPromoToList(modalEntry.deal) : undefined}
+      />
 
       {toastMsg && (
         <div
