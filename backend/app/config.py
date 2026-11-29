@@ -4,7 +4,43 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+
+_ENV_LOADED = False
+
+
+def _load_local_env_files() -> None:
+    """Load .env.local / .env from repo root or backend/ for local dev (never overrides existing env vars)."""
+    global _ENV_LOADED
+    if _ENV_LOADED or os.environ.get("VERCEL") or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    _ENV_LOADED = True
+    backend_dir = Path(__file__).resolve().parent.parent
+    repo_root = backend_dir.parent
+    for candidate in (
+        repo_root / ".env.local",
+        repo_root / ".env",
+        backend_dir / ".env.local",
+        backend_dir / ".env",
+    ):
+        if not candidate.is_file():
+            continue
+        try:
+            for raw_line in candidate.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                if not key:
+                    continue
+                val = value.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+                    val = val[1:-1]
+                os.environ.setdefault(key, val)
+        except OSError:
+            continue
 
 
 @dataclass(frozen=True)
@@ -23,6 +59,7 @@ class AppConfig:
 
 def get_config() -> AppConfig:
     """Read current environment configuration dynamically."""
+    _load_local_env_files()
     env = (
         os.environ.get("ENVIRONMENT")
         or os.environ.get("VERCEL_ENV")

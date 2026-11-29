@@ -184,89 +184,46 @@ CREATE INDEX IF NOT EXISTS idx_sync_runs_started_at
     ON public.sync_runs (started_at DESC);
 
 -- 4. Row Level Security (Zero-finding Supabase advisor pattern on all 11 public tables)
--- Backend connects server-side via DATABASE_URL; PUBLIC, anon & authenticated have zero grants,
--- while service_role receives explicit schema, table, and sequence grants.
+-- Applies automatically when Supabase roles (anon, authenticated, service_role) exist;
+-- safely skipped on standard PostgreSQL providers without a public PostgREST API (e.g. Neon, Aiven).
+DO $$
+DECLARE
+    tbl TEXT;
+    tables TEXT[] := ARRAY[
+        'chains',
+        'stores',
+        'products',
+        'store_prices',
+        'promotions',
+        'promotion_items',
+        'shopping_list_items',
+        'store_preferences',
+        'sync_runs',
+        'sync_chain_logs',
+        'app_settings'
+    ];
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon')
+       AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated')
+       AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')
+    THEN
+        FOREACH tbl IN ARRAY tables LOOP
+            EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
+            EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, anon, authenticated', tbl);
+            EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_service_role_all', tbl);
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR ALL TO service_role USING (true) WITH CHECK (true)',
+                tbl || '_service_role_all',
+                tbl
+            );
+        END LOOP;
 
--- chains
-ALTER TABLE public.chains ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.chains FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "chains_service_role_all" ON public.chains;
-CREATE POLICY "chains_service_role_all"
-    ON public.chains FOR ALL TO service_role USING (true) WITH CHECK (true);
-
--- stores
-ALTER TABLE public.stores ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.stores FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "stores_service_role_all" ON public.stores;
-CREATE POLICY "stores_service_role_all"
-    ON public.stores FOR ALL TO service_role USING (true) WITH CHECK (true);
-
--- products
-ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.products FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "products_service_role_all" ON public.products;
-CREATE POLICY "products_service_role_all"
-    ON public.products FOR ALL TO service_role USING (true) WITH CHECK (true);
-
--- store_prices
-ALTER TABLE public.store_prices ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.store_prices FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "store_prices_service_role_all" ON public.store_prices;
-CREATE POLICY "store_prices_service_role_all"
-    ON public.store_prices FOR ALL TO service_role USING (true) WITH CHECK (true);
-
--- promotions
-ALTER TABLE public.promotions ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.promotions FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "promotions_service_role_all" ON public.promotions;
-CREATE POLICY "promotions_service_role_all"
-    ON public.promotions FOR ALL TO service_role USING (true) WITH CHECK (true);
-
--- promotion_items
-ALTER TABLE public.promotion_items ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.promotion_items FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "promotion_items_service_role_all" ON public.promotion_items;
-CREATE POLICY "promotion_items_service_role_all"
-    ON public.promotion_items FOR ALL TO service_role USING (true) WITH CHECK (true);
-
--- shopping_list_items
-ALTER TABLE public.shopping_list_items ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.shopping_list_items FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "shopping_list_items_service_role_all" ON public.shopping_list_items;
-CREATE POLICY "shopping_list_items_service_role_all"
-    ON public.shopping_list_items FOR ALL TO service_role USING (true) WITH CHECK (true);
-
--- store_preferences
-ALTER TABLE public.store_preferences ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.store_preferences FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "store_preferences_service_role_all" ON public.store_preferences;
-CREATE POLICY "store_preferences_service_role_all"
-    ON public.store_preferences FOR ALL TO service_role USING (true) WITH CHECK (true);
-
--- sync_runs
-ALTER TABLE public.sync_runs ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.sync_runs FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "sync_runs_service_role_all" ON public.sync_runs;
-CREATE POLICY "sync_runs_service_role_all"
-    ON public.sync_runs FOR ALL TO service_role USING (true) WITH CHECK (true);
-
--- sync_chain_logs
-ALTER TABLE public.sync_chain_logs ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.sync_chain_logs FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "sync_chain_logs_service_role_all" ON public.sync_chain_logs;
-CREATE POLICY "sync_chain_logs_service_role_all"
-    ON public.sync_chain_logs FOR ALL TO service_role USING (true) WITH CHECK (true);
-
--- app_settings
-ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.app_settings FROM PUBLIC, anon, authenticated;
-DROP POLICY IF EXISTS "app_settings_service_role_all" ON public.app_settings;
-CREATE POLICY "app_settings_service_role_all"
-    ON public.app_settings FOR ALL TO service_role USING (true) WITH CHECK (true);
-
-GRANT USAGE ON SCHEMA public, extensions TO service_role;
-GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
+        GRANT USAGE ON SCHEMA public, extensions TO service_role;
+        GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
+    END IF;
+END
+$$;
 
 -- 5. Idempotent Seed Data: 18 verified il-supermarket-scraper==1.1.3 chains
 INSERT INTO public.chains (chain_id, scraper_key, name_he, enabled) VALUES

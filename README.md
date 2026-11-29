@@ -28,29 +28,33 @@ Vercel Project (single vercel.json, Fluid Compute)
 
 ## Environment Variables
 
-Copy `.env.example` to `.env` for local development and configure the same variables in Vercel Project Settings (**never** prefix secrets with `NEXT_PUBLIC_`):
+Copy `.env.example` to `.env.local` (or run `neon deploy` to pull Neon variables automatically) and configure the same variables in Vercel Project Settings (**never** prefix secrets with `NEXT_PUBLIC_`):
 
 | Variable | Required | Description |
 |---|---|---|
-| `DATABASE_URL` | Yes | PostgreSQL URI — use Supabase **Transaction Pooler** (`port 6543`) in production (`prepare_threshold=None` is enforced in `backend/app/db/connection.py`). |
+| `DATABASE_URL` | Yes | Pooled PostgreSQL URI — Neon `-pooler` connection string (recommended) or Supabase Transaction Pooler (`port 6543`). `prepare_threshold=None` is enforced in `backend/app/db/connection.py`. |
+| `DATABASE_URL_UNPOOLED` | Migrations | Direct (non-pooled) PostgreSQL URI used only when applying DDL schema migrations. |
 | `DATABASE_SSLMODE` | No | Optional override (`require` auto-applied for remote hosts, `prefer` for localhost). |
-| `SUPABASE_URL` | Cloud | Supabase project URL (server-side / CLI reference). |
-| `SUPABASE_PUBLISHABLE_KEY` | Cloud | Supabase publishable key. |
-| `SUPABASE_SECRET_KEY` | Cloud | Supabase secret key (server-side only — never exposed to browser). |
 | `CRON_SECRET` | Prod | Random token (>=16 chars) guarding `POST`/`GET /api/sync/scheduled` via `Authorization: Bearer <CRON_SECRET>`. |
 | `FAMILY_ACCESS_PIN` | No | Optional family PIN; when set, guards `/api/*` with a signed `HttpOnly` cookie (exempts `/api/health`, `/api/auth/pin`, `/api/sync/scheduled`). Leave empty to disable. |
 | `GOOGLE_MAPS_API_KEY` | No | Optional Google Geocoding API key (falls back to OpenStreetMap Nominatim + `backend/app/data/israel_cities.json`). |
 
 ---
 
-## Database Setup & Migrations (Supabase / Local PostgreSQL)
+## Database Setup & Migrations (Neon / Supabase / Local PostgreSQL)
 
-All 11 tables, `extensions.pg_trgm` GIN indexes, B-Tree indexes, zero-warning RLS policies (`REVOKE ALL FROM PUBLIC, anon, authenticated` + `TO service_role` policies), 18 seeded chains, and default `app_settings` live in:
+All 11 tables, `extensions.pg_trgm` GIN indexes, B-Tree indexes, conditional Supabase RLS policies (safely skipped on Neon/standard Postgres), 18 seeded chains, and default `app_settings` live in:
 
 - `supabase/migrations/0001_initial_schema.sql`
 
+### Apply to Neon Cloud (Recommended)
+```bash
+neon deploy
+set -a && source .env.local && set +a
+psql "$DATABASE_URL_UNPOOLED" -f supabase/migrations/0001_initial_schema.sql
+```
+
 ### Apply to Supabase Cloud
-Using Supabase CLI or Supabase MCP (`apply_migration`):
 ```bash
 supabase link --project-ref <your-project-ref>
 supabase db push
