@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS public.products (
     quantity NUMERIC(10,3),
     unit_of_measure TEXT,
     is_weighted BOOLEAN NOT NULL DEFAULT FALSE,
-    normalized_text TEXT NOT NULL
+    normalized_text TEXT NOT NULL,
+    image_url TEXT
 );
 
 -- 2.4 Store Prices

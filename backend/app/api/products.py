@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg import Connection
 
 from app.db.connection import get_db
+from app.services.image_service import resolve_product_image
 from app.services.search_service import search_product_prices, suggest_products
 
 router = APIRouter(prefix="/api/products", tags=["products"])
@@ -48,3 +49,12 @@ def api_products_search(
         include_club=include_club,
         prioritize_favorites=prioritize_favorites,
     )
+
+
+@router.get("/{item_code}/image")
+async def api_product_image(
+    item_code: str,
+    conn: Connection[Any] = Depends(get_db),
+) -> dict[str, Any]:
+    """Lazily resolve a product thumbnail via Open Food Facts (cached in DB) + Israeli CDN fallbacks."""
+    return await resolve_product_image(conn, item_code)

@@ -52,6 +52,7 @@ def suggest_products(conn: Connection[Any], q: str, limit: int = 10) -> list[dic
                 p.quantity,
                 p.unit_of_measure,
                 p.is_weighted,
+                p.image_url,
                 p.normalized_text,
                 CASE
                     WHEN p.item_code = %s THEN 2.0
@@ -69,6 +70,7 @@ def suggest_products(conn: Connection[Any], q: str, limit: int = 10) -> list[dic
             m.quantity,
             m.unit_of_measure,
             m.is_weighted,
+            m.image_url,
             MIN(sp.price) AS min_price,
             MAX(sp.price) AS max_price,
             COUNT(DISTINCT sp.store_db_id)::INT AS store_count,
@@ -85,7 +87,7 @@ def suggest_products(conn: Connection[Any], q: str, limit: int = 10) -> list[dic
            OR (c.enabled = TRUE AND COALESCE(pref.status, 'normal') <> 'blacklisted')
         GROUP BY
             m.item_code, m.canonical_name, m.manufacturer,
-            m.quantity, m.unit_of_measure, m.is_weighted, m.sim_score
+            m.quantity, m.unit_of_measure, m.is_weighted, m.image_url, m.sim_score
         ORDER BY
             (m.item_code = %s) DESC,
             (COUNT(DISTINCT sp.store_db_id) > 0) DESC,
@@ -112,6 +114,7 @@ def suggest_products(conn: Connection[Any], q: str, limit: int = 10) -> list[dic
                         p.quantity,
                         p.unit_of_measure,
                         p.is_weighted,
+                        p.image_url,
                         extensions.similarity(p.normalized_text, %s) AS sim_score
                     FROM public.products p
                     WHERE extensions.similarity(p.normalized_text, %s) > 0.2
@@ -125,6 +128,7 @@ def suggest_products(conn: Connection[Any], q: str, limit: int = 10) -> list[dic
                     m.quantity,
                     m.unit_of_measure,
                     m.is_weighted,
+                    m.image_url,
                     MIN(sp.price) AS min_price,
                     MAX(sp.price) AS max_price,
                     COUNT(DISTINCT sp.store_db_id)::INT AS store_count,
@@ -141,7 +145,7 @@ def suggest_products(conn: Connection[Any], q: str, limit: int = 10) -> list[dic
                    OR (c.enabled = TRUE AND COALESCE(pref.status, 'normal') <> 'blacklisted')
                 GROUP BY
                     m.item_code, m.canonical_name, m.manufacturer,
-                    m.quantity, m.unit_of_measure, m.is_weighted, m.sim_score
+                    m.quantity, m.unit_of_measure, m.is_weighted, m.image_url, m.sim_score
                 ORDER BY (COUNT(DISTINCT sp.store_db_id) > 0) DESC, m.sim_score DESC, store_count DESC
                 LIMIT %s
                 """,
@@ -157,6 +161,7 @@ def suggest_products(conn: Connection[Any], q: str, limit: int = 10) -> list[dic
             "quantity": float(r["quantity"]) if r["quantity"] is not None else None,
             "unit_of_measure": r["unit_of_measure"],
             "is_weighted": bool(r["is_weighted"]),
+            "image_url": r["image_url"],
             "min_price": float(quantize_nis(Decimal(str(r["min_price"])))) if r["min_price"] is not None else None,
             "max_price": float(quantize_nis(Decimal(str(r["max_price"])))) if r["max_price"] is not None else None,
             "store_count": int(r["store_count"]),
@@ -374,6 +379,7 @@ def search_product_prices(
             s.lng,
             sp.item_code,
             COALESCE(sp.item_name_in_store, pr.canonical_name) AS item_name,
+            pr.image_url,
             sp.price AS regular_price,
             sp.unit_price,
             sp.updated_at,
@@ -458,6 +464,7 @@ def search_product_prices(
             "distance_km": dist,
             "item_code": code,
             "item_name": str(row["item_name"]),
+            "image_url": row["image_url"],
             "regular_price": float(quantize_nis(reg_price)),
             "effective_price": float(eff.effective_total),
             "_eff_dec": eff.effective_total,

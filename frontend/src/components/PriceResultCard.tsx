@@ -8,6 +8,7 @@ import {
   wazeUrl,
   type ProductSearchResultItem,
 } from "@/lib/api";
+import { ProductImage } from "@/components/ProductImage";
 
 interface Props {
   item: ProductSearchResultItem;
@@ -80,21 +81,29 @@ export function PriceResultCard({
         </div>
       )}
 
-      {/* Main Content: Branch Info + Big Price */}
+      {/* Main Content: Product Image + Branch Info + Big Price */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="space-y-1 min-w-0">
-          <h3 className="text-xl font-extrabold text-slate-900 leading-snug">
-            {item.store_name}
-          </h3>
-          <p className="text-base text-slate-700 font-medium">{item.item_name}</p>
-          {(item.address || item.city) && (
-            <p className="text-sm text-slate-500">
-              {[item.address, item.city].filter(Boolean).join(", ")}
+        <div className="flex items-start gap-3.5 min-w-0">
+          <ProductImage
+            itemCode={item.item_code}
+            alt={item.item_name}
+            cachedImageUrl={item.image_url}
+            size="md"
+          />
+          <div className="space-y-1 min-w-0">
+            <h3 className="text-xl font-extrabold text-slate-900 leading-snug">
+              {item.store_name}
+            </h3>
+            <p className="text-base text-slate-700 font-medium">{item.item_name}</p>
+            {(item.address || item.city) && (
+              <p className="text-sm text-slate-500">
+                {[item.address, item.city].filter(Boolean).join(", ")}
+              </p>
+            )}
+            <p className="text-xs text-slate-400">
+              עודכן: {formatRelativeDate(item.updated_at)} · ברקוד: {item.item_code}
             </p>
-          )}
-          <p className="text-xs text-slate-400">
-            עודכן: {formatRelativeDate(item.updated_at)} · ברקוד: {item.item_code}
-          </p>
+          </div>
         </div>
 
         {/* Price Block */}

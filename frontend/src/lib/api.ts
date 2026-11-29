@@ -27,9 +27,18 @@ export interface ProductSuggestion {
   quantity: number | null;
   unit_of_measure: string | null;
   is_weighted: boolean;
+  image_url?: string | null;
   min_price: number | null;
   max_price: number | null;
   store_count: number;
+}
+
+export interface ProductImageResponse {
+  item_code: string;
+  image_url: string | null;
+  fallback_urls: string[];
+  source: "open_food_facts" | "cdn_fallback" | "none";
+  checked: boolean;
 }
 
 export interface PromoSummary {
@@ -56,6 +65,7 @@ export interface ProductSearchResultItem {
   distance_km: number | null;
   item_code: string;
   item_name: string;
+  image_url?: string | null;
   regular_price: number;
   effective_price: number;
   unit_price: number | null;
@@ -415,6 +425,9 @@ export const api = {
 
   suggestProducts: (q: string, limit = 10) =>
     apiFetch<{ suggestions: ProductSuggestion[] }>(`/api/products/suggest${qs({ q, limit })}`),
+
+  getProductImage: (itemCode: string) =>
+    apiFetch<ProductImageResponse>(`/api/products/${encodeURIComponent(itemCode)}/image`),
 
   searchProducts: (params: {
     q?: string;

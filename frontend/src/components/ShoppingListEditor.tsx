@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Check, Minus, Plus, Trash2 } from "lucide-react";
 import { api, type ProductSuggestion, type ShoppingListItem } from "@/lib/api";
+import { ProductImage } from "@/components/ProductImage";
 
 export const SHOPPING_CATEGORIES = [
   "חלב וביצים",
@@ -176,11 +177,19 @@ export function ShoppingListEditor({ items, loading, onRefresh }: Props) {
                 <button
                   type="button"
                   onClick={() => handleAddBarcode(sug)}
-                  className="w-full min-h-[48px] px-4 py-2.5 text-right hover:bg-green-50 flex items-center justify-between gap-2"
+                  className="w-full min-h-[56px] px-3 py-2 text-right hover:bg-green-50 flex items-center justify-between gap-2"
                 >
-                  <span className="font-bold text-slate-900 text-sm sm:text-base truncate">
-                    {sug.canonical_name}
-                  </span>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ProductImage
+                      itemCode={sug.item_code}
+                      alt={sug.canonical_name}
+                      cachedImageUrl={sug.image_url}
+                      size="sm"
+                    />
+                    <span className="font-bold text-slate-900 text-sm sm:text-base truncate">
+                      {sug.canonical_name}
+                    </span>
+                  </div>
                   <span className="text-xs font-bold text-[#15803D] shrink-0">
                     + מוצר מדויק
                   </span>
@@ -262,6 +271,13 @@ export function ShoppingListEditor({ items, loading, onRefresh }: Props) {
                       >
                         {item.is_selected && <Check className="w-4 h-4 stroke-[3]" />}
                       </span>
+                      {item.item_code && (
+                        <ProductImage
+                          itemCode={item.item_code}
+                          alt={item.label}
+                          size="sm"
+                        />
+                      )}
                       <div className="min-w-0">
                         <div className="text-base font-bold text-slate-900 truncate">
                           {item.label}

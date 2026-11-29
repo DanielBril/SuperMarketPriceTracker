@@ -20,6 +20,7 @@ import {
 } from "@/lib/api";
 import { buildWhatsAppUrl, formatWhatsAppShoppingPlan } from "@/lib/whatsapp";
 import type { RadiusOption, UserLocation } from "@/hooks/useLocation";
+import { ProductImage } from "@/components/ProductImage";
 
 const MAX_STORES_OPTIONS: Array<{ value: number | null; label: string }> = [
   { value: 1, label: "1 סניף" },
@@ -321,7 +322,7 @@ export function OptimizationPlanView({
                       >
                         <div className="flex items-start gap-3 min-w-0">
                           <span
-                            className={`mt-0.5 w-6 h-6 rounded-md border-2 flex items-center justify-center shrink-0 ${
+                            className={`mt-1 w-6 h-6 rounded-md border-2 flex items-center justify-center shrink-0 ${
                               done
                                 ? "bg-[#15803D] border-[#15803D] text-white"
                                 : "border-slate-300 bg-white"
@@ -329,6 +330,11 @@ export function OptimizationPlanView({
                           >
                             {done && <Check className="w-4 h-4 stroke-[3]" />}
                           </span>
+                          <ProductImage
+                            itemCode={item.matched_item_code}
+                            alt={item.matched_name || item.label}
+                            size="sm"
+                          />
                           <div className="min-w-0">
                             <div className="font-bold text-slate-900 text-base">
                               {item.label} × {item.quantity}

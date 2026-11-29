@@ -439,3 +439,79 @@ def test_cerberus_interleaving_and_cloud_unavailable_metadata() -> None:
     with get_connection() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM public.sync_runs WHERE id = %s", (init_data["run_id"],))
         conn.commit()
+
+
+def test_product_image_resolution_cache_and_fallbacks(monkeypatch) -> None:
+    from app.services import image_service
+
+    client = TestClient(app)
+
+    # 1. Weighted/chain-prefixed item -> immediately returns none (no external lookup, no fallbacks)
+    r_weighted = client.get("/api/products/7290027600007:102/image")
+    assert r_weighted.status_code == 200
+    assert r_weighted.json()["image_url"] is None
+    assert r_weighted.json()["fallback_urls"] == []
+    assert r_weighted.json()["source"] == "none"
+
+    # 2. Seed two test EAN products: one found on Open Food Facts, one missing on OFF
+    test_found = "7298888777701"
+    test_missing = "7298888777702"
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO public.products (item_code, canonical_name, normalized_text, image_url)
+            VALUES (%s, 'Test Image Found', 'test image found', NULL),
+                   (%s, 'Test Image Missing', 'test image missing', NULL)
+            ON CONFLICT (item_code) DO UPDATE SET image_url = NULL
+            """,
+            (test_found, test_missing),
+        )
+        conn.commit()
+
+    calls: list[str] = []
+
+    async def fake_off_fetch(code: str) -> tuple[str | None, bool]:
+        calls.append(code)
+        if code == test_found:
+            return "https://images.openfoodfacts.org/images/products/test_small.jpg", True
+        return None, True
+
+    monkeypatch.setattr(image_service, "_fetch_open_food_facts_image", fake_off_fetch)
+
+    try:
+        # First request hits OFF and caches URL in DB
+        r1 = client.get(f"/api/products/{test_found}/image")
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["image_url"] == "https://images.openfoodfacts.org/images/products/test_small.jpg"
+        assert d1["source"] == "open_food_facts"
+        assert len(d1["fallback_urls"]) == 2
+        assert calls == [test_found]
+
+        # Second request serves directly from DB cache (no extra OFF call!)
+        r2 = client.get(f"/api/products/{test_found}/image")
+        assert r2.status_code == 200
+        assert r2.json()["image_url"] == d1["image_url"]
+        assert calls == [test_found]
+
+        # Missing on OFF -> caches '' negative sentinel and returns Option 2 CDN fallbacks
+        r3 = client.get(f"/api/products/{test_missing}/image")
+        assert r3.status_code == 200
+        d3 = r3.json()
+        assert d3["image_url"] is None
+        assert d3["source"] == "cdn_fallback"
+        assert any("img.rami-levy.co.il" in u for u in d3["fallback_urls"])
+        assert calls == [test_found, test_missing]
+
+        # Repeat request for missing item hits negative cache (no extra OFF call!)
+        r4 = client.get(f"/api/products/{test_missing}/image")
+        assert r4.status_code == 200
+        assert r4.json()["image_url"] is None
+        assert calls == [test_found, test_missing]
+    finally:
+        with get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.products WHERE item_code = ANY(%s)",
+                ([test_found, test_missing],),
+            )
+            conn.commit()

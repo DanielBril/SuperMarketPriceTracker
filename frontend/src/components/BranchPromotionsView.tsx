@@ -20,6 +20,7 @@ import {
   type TopPromoBranch,
 } from "@/lib/api";
 import type { RadiusOption, UserLocation } from "@/hooks/useLocation";
+import { ProductImage } from "@/components/ProductImage";
 
 interface Props {
   location: UserLocation;
@@ -313,14 +314,21 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
                   {branch.top_promos.slice(0, 4).map((deal) => (
                     <div
                       key={`${deal.promotion_id}-${deal.item_code}`}
-                      className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between gap-2"
+                      className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between gap-2.5"
                     >
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-900 text-sm sm:text-base truncate">
-                          {deal.product_name}
-                        </div>
-                        <div className="text-xs text-slate-600 truncate">
-                          {deal.description}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <ProductImage
+                          itemCode={deal.item_code}
+                          alt={deal.product_name}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 text-sm sm:text-base truncate">
+                            {deal.product_name}
+                          </div>
+                          <div className="text-xs text-slate-600 truncate">
+                            {deal.description}
+                          </div>
                         </div>
                       </div>
                       <div className="shrink-0 text-left">
@@ -437,25 +445,34 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
                       className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-col justify-between gap-3"
                     >
                       <div className="space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <h3 className="text-lg font-extrabold text-slate-900 leading-snug">
-                            {deal.product_name}
-                          </h3>
-                          <span className="px-2.5 py-1 rounded-xl bg-[#D97706] text-white font-extrabold text-sm shrink-0">
-                            -{Math.round(deal.discount_pct)}%
-                          </span>
-                        </div>
+                        <div className="flex items-start gap-3">
+                          <ProductImage
+                            itemCode={deal.item_code}
+                            alt={deal.product_name}
+                            size="md"
+                          />
+                          <div className="space-y-2 flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <h3 className="text-lg font-extrabold text-slate-900 leading-snug">
+                                {deal.product_name}
+                              </h3>
+                              <span className="px-2.5 py-1 rounded-xl bg-[#D97706] text-white font-extrabold text-sm shrink-0">
+                                -{Math.round(deal.discount_pct)}%
+                              </span>
+                            </div>
 
-                        <div className="flex items-baseline gap-2.5">
-                          <span className="text-2xl font-extrabold text-[#15803D]">
-                            {formatNis(deal.promo_unit_price)}
-                          </span>
-                          <span className="text-base text-slate-400 line-through font-semibold">
-                            {formatNis(deal.regular_price)}
-                          </span>
-                          <span className="text-sm font-bold text-green-700">
-                            (חיסכון {formatNis(deal.savings_nis)})
-                          </span>
+                            <div className="flex items-baseline gap-2.5 flex-wrap">
+                              <span className="text-2xl font-extrabold text-[#15803D]">
+                                {formatNis(deal.promo_unit_price)}
+                              </span>
+                              <span className="text-base text-slate-400 line-through font-semibold">
+                                {formatNis(deal.regular_price)}
+                              </span>
+                              <span className="text-sm font-bold text-green-700">
+                                (חיסכון {formatNis(deal.savings_nis)})
+                              </span>
+                            </div>
+                          </div>
                         </div>
 
                         <div className="flex flex-wrap gap-1.5">

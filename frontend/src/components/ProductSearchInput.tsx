@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import { api, formatNis, type ProductSuggestion } from "@/lib/api";
+import { ProductImage } from "@/components/ProductImage";
 
 interface Props {
   value: string;
@@ -127,16 +128,24 @@ export function ProductSearchInput({
                   setOpen(false);
                   onSelectSuggestion(sug);
                 }}
-                className="w-full min-h-[56px] px-4 py-3 text-right hover:bg-green-50 flex items-center justify-between gap-3 transition-colors"
+                className="w-full min-h-[64px] px-3.5 py-2.5 text-right hover:bg-green-50 flex items-center justify-between gap-3 transition-colors"
               >
-                <div className="min-w-0">
-                  <div className="text-base font-bold text-slate-900 truncate">
-                    {sug.canonical_name}
-                  </div>
-                  <div className="text-xs text-slate-500 flex items-center gap-2 flex-wrap">
-                    {sug.manufacturer && <span>{sug.manufacturer}</span>}
-                    <span>ברקוד: {sug.item_code}</span>
-                    {sug.store_count > 0 && <span>ב-{sug.store_count} סניפים</span>}
+                <div className="flex items-center gap-3 min-w-0">
+                  <ProductImage
+                    itemCode={sug.item_code}
+                    alt={sug.canonical_name}
+                    cachedImageUrl={sug.image_url}
+                    size="sm"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-base font-bold text-slate-900 truncate">
+                      {sug.canonical_name}
+                    </div>
+                    <div className="text-xs text-slate-500 flex items-center gap-2 flex-wrap">
+                      {sug.manufacturer && <span>{sug.manufacturer}</span>}
+                      <span>ברקוד: {sug.item_code}</span>
+                      {sug.store_count > 0 && <span>ב-{sug.store_count} סניפים</span>}
+                    </div>
                   </div>
                 </div>
                 {sug.min_price !== null && (
