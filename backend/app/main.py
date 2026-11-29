@@ -22,8 +22,13 @@ from app.api.auth import (
 )
 from app.api.auth import router as auth_router
 from app.api.chains import router as chains_router
+from app.api.geo import router as geo_router
+from app.api.products import router as products_router
+from app.api.promotions import router as promotions_router
 from app.api.settings import router as settings_router
 from app.api.settings import set_address_resolver
+from app.api.shopping_list import router as shopping_list_router
+from app.api.stores import router as stores_router
 from app.api.sync import router as sync_router
 from app.config import get_config
 from app.db.connection import close_pool, get_connection, init_pool
@@ -88,6 +93,11 @@ app.include_router(auth_router)
 app.include_router(chains_router)
 app.include_router(settings_router)
 app.include_router(sync_router)
+app.include_router(geo_router)
+app.include_router(stores_router)
+app.include_router(products_router)
+app.include_router(promotions_router)
+app.include_router(shopping_list_router)
 
 
 @app.get("/api/health")
