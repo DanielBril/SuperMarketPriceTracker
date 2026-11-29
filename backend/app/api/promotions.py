@@ -42,6 +42,7 @@ def api_promotions_branch(
     q: str | None = Query(default=None, max_length=200),
     sort: Literal["discount_pct", "savings_nis", "price"] = Query(default="discount_pct"),
     include_club: bool = Query(default=True),
+    limit: int = Query(default=100, ge=1, le=500),
     conn: Connection[Any] = Depends(get_db),
 ) -> dict[str, Any]:
     """Return active noise-filtered hot promotions for a specific branch."""
@@ -52,6 +53,7 @@ def api_promotions_branch(
             q=q,
             sort=sort,
             include_club=include_club,
+            limit=limit,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

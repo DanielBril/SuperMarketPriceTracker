@@ -91,7 +91,7 @@ def _build_scraper_instance(scraper_key: str, work_dir: Path) -> Any:
     configure_tmp_scraper_environment()
 
     from il_supermarket_scarper import ScraperFactory
-    from il_supermarket_scarper.utils.databases.json_file import JsonFileDataBase
+    from il_supermarket_scarper.utils.databases.json_file import JsonDataBase
     from il_supermarket_scarper.utils.files.file_output import DiskFileOutput
 
     storage_dir = work_dir / "files"
@@ -102,7 +102,7 @@ def _build_scraper_instance(scraper_key: str, work_dir: Path) -> Any:
     scraper_cls = ScraperFactory.get(scraper_key)
     scraper = scraper_cls(
         file_output=DiskFileOutput(storage_path=str(storage_dir), extract_gz=True),
-        status_database=JsonFileDataBase(base_path=str(status_dir)),
+        status_database=JsonDataBase(database_name=scraper_key, base_path=str(status_dir)),
     )
     # Trap #1: scraper.assigned_cookie defaults to a relative filename in CWD
     cookie_name = Path(getattr(scraper, "assigned_cookie", f"{scraper_key}_cookies.txt")).name
@@ -167,15 +167,11 @@ async def download_price_and_promo_files(
     from il_supermarket_scarper import FileTypesFilters
 
     if mode == "hourly_delta":
-        file_types = [
-            FileTypesFilters.PRICE_FILE.name,
-            FileTypesFilters.PROMO_FILE.name,
-        ]
+        price_type = FileTypesFilters.PRICE_FILE.name
+        promo_type = FileTypesFilters.PROMO_FILE.name
     else:
-        file_types = [
-            FileTypesFilters.PRICE_FULL_FILE.name,
-            FileTypesFilters.PROMO_FULL_FILE.name,
-        ]
+        price_type = FileTypesFilters.PRICE_FULL_FILE.name
+        promo_type = FileTypesFilters.PROMO_FULL_FILE.name
 
     scraper = _build_scraper_instance(scraper_key, work_dir)
     errors: list[str] = []
@@ -193,41 +189,44 @@ async def download_price_and_promo_files(
         if numeric_ids and scraper_key in _MULTIPAGE_CHAINS:
             # Query each target store_id directly on MultiPageWeb portals (1 page per store)
             for sid_int in numeric_ids:
-                try:
-                    sub_errors = await asyncio.wait_for(
-                        _run_scrape_iter(
-                            scraper,
-                            files_types=file_types,
-                            store_id=sid_int,
-                            limit=2,
-                        ),
-                        timeout=min(25.0, timeout_sec),
-                    )
-                    errors.extend(sub_errors)
-                except TimeoutError:
-                    errors.append(f"Timeout downloading store {sid_int}")
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"Store {sid_int}: {exc}")
+                for ftype in (price_type, promo_type):
+                    try:
+                        sub_errors = await asyncio.wait_for(
+                            _run_scrape_iter(
+                                scraper,
+                                files_types=[ftype],
+                                store_id=sid_int,
+                                limit=1,
+                            ),
+                            timeout=min(25.0, timeout_sec),
+                        )
+                        errors.extend(sub_errors)
+                    except TimeoutError:
+                        errors.append(f"Timeout downloading store {sid_int} ({ftype})")
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(f"Store {sid_int} ({ftype}): {exc}")
         elif numeric_ids:
-            # Single-pass multi-store regex filter for Bina/Cerberus/PublishPrice portals
+            # Single-pass multi-store regex filter per file type so price duplicates never starve promos
             alt = "|".join(re.escape(str(sid)) for sid in numeric_ids)
             regex = rf"-0*(?:{alt})-"
-            limit_val = max_files_per_type if max_files_per_type else len(numeric_ids) * 2
-            sub_errors = await _run_scrape_iter(
-                scraper,
-                files_types=file_types,
-                file_name_regex=regex,
-                limit=limit_val,
-            )
-            errors.extend(sub_errors)
+            per_type_limit = max_files_per_type if max_files_per_type else len(numeric_ids) * 2
+            for ftype in (price_type, promo_type):
+                sub_errors = await _run_scrape_iter(
+                    scraper,
+                    files_types=[ftype],
+                    file_name_regex=regex,
+                    limit=per_type_limit,
+                )
+                errors.extend(sub_errors)
         else:
             # Full or capped sync without store filter
-            sub_errors = await _run_scrape_iter(
-                scraper,
-                files_types=file_types,
-                limit=max_files_per_type,
-            )
-            errors.extend(sub_errors)
+            for ftype in (price_type, promo_type):
+                sub_errors = await _run_scrape_iter(
+                    scraper,
+                    files_types=[ftype],
+                    limit=max_files_per_type,
+                )
+                errors.extend(sub_errors)
 
     await asyncio.wait_for(_execute(), timeout=timeout_sec)
     _, price_files, promo_files = _classify_downloaded_files(work_dir / "files")
@@ -249,5 +248,11 @@ def cleanup_tmpdir(path: Path) -> None:
         root_resolved = TMP_DUMPS_ROOT.resolve()
         if resolved == root_resolved or root_resolved in resolved.parents:
             shutil.rmtree(resolved, ignore_errors=True)
+            parent = resolved.parent
+            if parent != root_resolved and root_resolved in parent.parents:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    pass
     except OSError:
         shutil.rmtree(path, ignore_errors=True)

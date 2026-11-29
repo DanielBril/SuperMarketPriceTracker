@@ -108,6 +108,7 @@ def get_branch_promotions(
     q: str | None = None,
     sort: str = "discount_pct",
     include_club: bool = True,
+    limit: int = 100,
 ) -> dict[str, Any]:
     """Return active, noise-filtered hot promotions for a specific branch."""
     if sort not in VALID_SORTS:
@@ -215,7 +216,7 @@ def get_branch_promotions(
             "is_blacklisted": store_row["pref_status"] == "blacklisted",
         },
         "total": len(deals),
-        "promotions": deals,
+        "promotions": deals[: max(1, limit)],
     }
 
 
