@@ -1,6 +1,6 @@
 "use client";
 
-import { Ban, MapPin, Navigation, Plus, Star, Tag } from "lucide-react";
+import { Ban, Barcode, MapPin, Navigation, Plus, Star, Tag } from "lucide-react";
 import {
   formatNis,
   formatRelativeDate,
@@ -11,6 +11,9 @@ import {
 
 interface Props {
   item: ProductSearchResultItem;
+  extraBranchesInChain?: number;
+  showCompareBarcode?: boolean;
+  onCompareBarcode?: (item: ProductSearchResultItem) => void;
   onAddToList: (item: ProductSearchResultItem) => void;
   onToggleFavorite: (item: ProductSearchResultItem) => void;
   onBlacklist: (item: ProductSearchResultItem) => void;
@@ -18,6 +21,9 @@ interface Props {
 
 export function PriceResultCard({
   item,
+  extraBranchesInChain = 0,
+  showCompareBarcode = false,
+  onCompareBarcode,
   onAddToList,
   onToggleFavorite,
   onBlacklist,
@@ -52,6 +58,11 @@ export function PriceResultCard({
           <span className="inline-flex items-center px-3 py-1 rounded-full bg-slate-100 text-slate-800 text-sm font-bold">
             {item.chain_name}
           </span>
+          {extraBranchesInChain > 0 && (
+            <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[#15803D] text-xs font-bold">
+              הזול מבין {extraBranchesInChain + 1} סניפים ברשת
+            </span>
+          )}
         </div>
 
         {item.distance_km !== null && (
@@ -82,7 +93,7 @@ export function PriceResultCard({
             </p>
           )}
           <p className="text-xs text-slate-400">
-            עודכן: {formatRelativeDate(item.updated_at)}
+            עודכן: {formatRelativeDate(item.updated_at)} · ברקוד: {item.item_code}
           </p>
         </div>
 
@@ -139,6 +150,17 @@ export function PriceResultCard({
 
       {/* Action Buttons Row (all >= 48px tap targets) */}
       <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+        {showCompareBarcode && onCompareBarcode && (
+          <button
+            type="button"
+            onClick={() => onCompareBarcode(item)}
+            className="min-h-[48px] px-4 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-sm sm:text-base font-bold flex items-center gap-1.5 transition-colors"
+          >
+            <Barcode className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>השווה מוצר זה בדיוק</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => onAddToList(item)}

@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowDown, CheckCircle2, RefreshCw, Sparkles, Undo2 } from "lucide-react";
+import { ArrowDown, CheckCircle2, Info, RefreshCw, Sparkles, Undo2 } from "lucide-react";
 import {
   api,
   formatNis,
@@ -37,6 +37,7 @@ export default function ProductSearchPage() {
   const [activeQuery, setActiveQuery] = useState<string | null>(null);
   const [includeClub, setIncludeClub] = useState(true);
   const [prioritizeFavs, setPrioritizeFavs] = useState(true);
+  const [onePerChain, setOnePerChain] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ProductSearchResponse | null>(null);
@@ -105,6 +106,12 @@ export default function ProductSearchPage() {
     setActiveQuery(q);
   };
 
+  const handleCompareBarcode = (item: ProductSearchResultItem) => {
+    setQueryText(item.item_name);
+    setActiveCode(item.item_code);
+    setActiveQuery(item.item_name);
+  };
+
   const handleAddToList = async (item: ProductSearchResultItem) => {
     try {
       await api.addShoppingListItem({
@@ -170,10 +177,52 @@ export default function ProductSearchPage() {
     runSearch({ q: activeQuery, item_code: activeCode });
   };
 
+  const { displayedResults, extraBranchesByStoreId, hasMixedBarcodes } = useMemo(() => {
+    const all = data?.results || [];
+    const countsByChain = new Map<string, number>();
+    for (const r of all) {
+      const key = r.chain_id || r.chain_name;
+      countsByChain.set(key, (countsByChain.get(key) || 0) + 1);
+    }
+
+    const extraMap = new Map<number, number>();
+    let list = all;
+    if (onePerChain) {
+      const seenChains = new Set<string>();
+      const grouped: ProductSearchResultItem[] = [];
+      for (const r of all) {
+        const key = r.chain_id || r.chain_name;
+        if (!seenChains.has(key)) {
+          seenChains.add(key);
+          grouped.push(r);
+          extraMap.set(r.store_db_id, (countsByChain.get(key) || 1) - 1);
+        }
+      }
+      list = grouped;
+    }
+
+    const distinctCodes = new Set(list.map((r) => r.item_code));
+    return {
+      displayedResults: list,
+      extraBranchesByStoreId: extraMap,
+      hasMixedBarcodes: !activeCode && distinctCodes.size > 1,
+    };
+  }, [activeCode, data?.results, onePerChain]);
+
   const scrollToStore = (storeDbId: number) => {
     const el = document.getElementById(`store-result-${storeDbId}`);
     if (el) {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    if (onePerChain) {
+      setOnePerChain(false);
+      setTimeout(() => {
+        const revealed = document.getElementById(`store-result-${storeDbId}`);
+        if (revealed) {
+          revealed.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }, 60);
     }
   };
 
@@ -208,6 +257,16 @@ export default function ProductSearchPage() {
         />
 
         <div className="flex flex-wrap items-center gap-3">
+          <label className="min-h-[48px] px-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center gap-2.5 cursor-pointer select-none text-base font-medium text-slate-800">
+            <input
+              type="checkbox"
+              checked={onePerChain}
+              onChange={(e) => setOnePerChain(e.target.checked)}
+              className="w-5 h-5 accent-[#15803D] rounded"
+            />
+            <span>🏪 סניף אחד זול מכל רשת</span>
+          </label>
+
           <label className="min-h-[48px] px-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-2.5 cursor-pointer select-none text-base font-medium text-slate-800">
             <input
               type="checkbox"
@@ -263,12 +322,16 @@ export default function ProductSearchPage() {
         </div>
       )}
 
-      {!loading && data && data.results.length > 0 && (
+      {!loading && data && displayedResults.length > 0 && (
         <section aria-label="תוצאות השוואת מחירים" className="space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap px-1">
             <h2 className="text-lg font-extrabold text-slate-900">
-              נמצאו {data.results.length} סניפים
-              {data.matched_product ? ` עבור "${data.matched_product.canonical_name}"` : ""}
+              {onePerChain && data.results.length > displayedResults.length
+                ? `מציג ${displayedResults.length} רשתות (מתוך ${data.results.length} סניפים)`
+                : `נמצאו ${displayedResults.length} סניפים`}
+              {!hasMixedBarcodes && data.matched_product
+                ? ` עבור "${data.matched_product.canonical_name}"`
+                : ""}
             </h2>
             {data.cheapest_price !== null && (
               <span className="text-base font-bold text-[#15803D]">
@@ -277,11 +340,25 @@ export default function ProductSearchPage() {
             )}
           </div>
 
+          {hasMixedBarcodes && (
+            <div className="rounded-xl bg-indigo-50/80 border border-indigo-200 px-3.5 py-2.5 text-xs sm:text-sm text-indigo-950 flex items-start gap-2">
+              <Info className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+              <span>
+                חיפוש חופשי מציג את המוצר הזול ביותר בכל רשת (לעיתים מותגים או גדלים שונים). להשוואה
+                מדויקת של אותו מוצר בדיוק לפי ברקוד, בחרו מוצר מההשלמה האוטומטית או לחצו על{" "}
+                <strong>&quot;השווה מוצר זה בדיוק&quot;</strong> בכרטיס המוצר.
+              </span>
+            </div>
+          )}
+
           <div className="space-y-3">
-            {data.results.map((item) => (
+            {displayedResults.map((item) => (
               <PriceResultCard
                 key={`${item.store_db_id}-${item.item_code}`}
                 item={item}
+                extraBranchesInChain={extraBranchesByStoreId.get(item.store_db_id) || 0}
+                showCompareBarcode={hasMixedBarcodes}
+                onCompareBarcode={handleCompareBarcode}
                 onAddToList={handleAddToList}
                 onToggleFavorite={handleToggleFavorite}
                 onBlacklist={handleBlacklist}

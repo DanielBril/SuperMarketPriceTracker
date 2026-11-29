@@ -86,10 +86,15 @@ def suggest_products(conn: Connection[Any], q: str, limit: int = 10) -> list[dic
         GROUP BY
             m.item_code, m.canonical_name, m.manufacturer,
             m.quantity, m.unit_of_measure, m.is_weighted, m.sim_score
-        ORDER BY (COUNT(DISTINCT sp.store_db_id) > 0) DESC, m.sim_score DESC, store_count DESC, m.canonical_name ASC
+        ORDER BY
+            (m.item_code = %s) DESC,
+            (COUNT(DISTINCT sp.store_db_id) > 0) DESC,
+            (m.sim_score * (1.0 + 0.4 * LN(COUNT(DISTINCT sp.store_db_id) + 1.0))) DESC,
+            store_count DESC,
+            m.canonical_name ASC
         LIMIT %s
     """
-    params.extend([max(limit * 4, 40), limit])
+    params.extend([max(limit * 12, 120), raw, limit])
 
     with conn.cursor() as cur:
         cur.execute(sql, params)
