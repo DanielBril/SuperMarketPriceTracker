@@ -23,10 +23,14 @@ from app.api.auth import (
 from app.api.auth import router as auth_router
 from app.api.chains import router as chains_router
 from app.api.settings import router as settings_router
+from app.api.settings import set_address_resolver
+from app.api.sync import router as sync_router
 from app.config import get_config
 from app.db.connection import close_pool, get_connection, init_pool
+from app.ingestion.geocoder import resolve_address_for_settings
 
 logger = logging.getLogger(__name__)
+set_address_resolver(resolve_address_for_settings)
 
 
 def _sanitize_validation_value(value: Any) -> Any:
@@ -83,6 +87,7 @@ app.add_middleware(FamilyPinMiddleware)
 app.include_router(auth_router)
 app.include_router(chains_router)
 app.include_router(settings_router)
+app.include_router(sync_router)
 
 
 @app.get("/api/health")

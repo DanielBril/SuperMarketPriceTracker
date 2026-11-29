@@ -504,9 +504,9 @@ def test_settings_get_put_auto_geocode_validation_and_restore(client: TestClient
         assert upd_data["sync_radius_km"] == 15
         assert upd_data["favorite_item_tolerance_nis"] == 3.5
         assert upd_data["favorite_basket_tolerance_nis"] == 12.0
-        assert upd_data["geocoded_address"] == "חיפה"
-        assert pytest.approx(upd_data["home_lat"], abs=0.01) == 32.794
-        assert pytest.approx(upd_data["home_lng"], abs=0.01) == 34.9896
+        assert "חיפה" in upd_data["geocoded_address"]
+        assert pytest.approx(upd_data["home_lat"], abs=0.05) == 32.794
+        assert pytest.approx(upd_data["home_lng"], abs=0.05) == 34.9896
 
         # Validation failures (422)
         assert client.put("/api/settings", json={"favorite_item_tolerance_nis": -1.0}).status_code == 422
