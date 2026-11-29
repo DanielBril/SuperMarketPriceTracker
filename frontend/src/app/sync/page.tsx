@@ -100,6 +100,7 @@ export default function SyncAndSettingsPage() {
       {/* 1. Sync Control & Live Progress */}
       <SyncControlPanel
         syncStatus={syncStatus}
+        chains={chains}
         onSyncFinished={(fresh) => {
           setSyncStatus(fresh);
           api.getChains().then((r) => setChains(r.chains)).catch(() => {});

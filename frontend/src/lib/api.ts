@@ -275,6 +275,7 @@ export interface GeoSearchResult {
 }
 
 export interface SyncChainLog {
+  chain_id?: number | null;
   scraper_key: string;
   name_he: string;
   status: "pending" | "running" | "completed" | "failed";
@@ -284,6 +285,7 @@ export interface SyncChainLog {
   error_message: string | null;
   duration_ms: number | null;
   updated_at: string | null;
+  used_delta?: boolean;
 }
 
 export interface SyncStatusResponse {
@@ -325,6 +327,7 @@ export interface SyncChainResult {
   promos_upserted: number;
   duration_ms: number;
   error_message: string | null;
+  used_delta?: boolean;
 }
 
 export interface SyncCompleteResponse {

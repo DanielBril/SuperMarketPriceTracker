@@ -910,6 +910,20 @@ def upsert_products_and_prices(
                     unit_of_measure = COALESCE(EXCLUDED.unit_of_measure, public.products.unit_of_measure),
                     is_weighted = EXCLUDED.is_weighted,
                     normalized_text = EXCLUDED.normalized_text
+                WHERE public.products.canonical_name IS DISTINCT FROM EXCLUDED.canonical_name
+                   OR public.products.normalized_text IS DISTINCT FROM EXCLUDED.normalized_text
+                   OR (
+                       EXCLUDED.manufacturer IS NOT NULL
+                       AND public.products.manufacturer IS DISTINCT FROM EXCLUDED.manufacturer
+                   )
+                   OR (
+                       EXCLUDED.quantity IS NOT NULL
+                       AND public.products.quantity IS DISTINCT FROM EXCLUDED.quantity
+                   )
+                   OR (
+                       EXCLUDED.unit_of_measure IS NOT NULL
+                       AND public.products.unit_of_measure IS DISTINCT FROM EXCLUDED.unit_of_measure
+                   )
                 """,
                 (codes, names, manufacturers, quantities, units, weighted_flags, norm_texts),
             )
@@ -935,6 +949,10 @@ def upsert_products_and_prices(
                     unit_price = EXCLUDED.unit_price,
                     item_name_in_store = EXCLUDED.item_name_in_store,
                     updated_at = EXCLUDED.updated_at
+                WHERE public.store_prices.price IS DISTINCT FROM EXCLUDED.price
+                   OR public.store_prices.unit_price IS DISTINCT FROM EXCLUDED.unit_price
+                   OR public.store_prices.item_name_in_store IS DISTINCT FROM EXCLUDED.item_name_in_store
+                   OR public.store_prices.updated_at IS DISTINCT FROM EXCLUDED.updated_at
                 """,
                 (store_ids, codes, prices, unit_prices, store_names, updated_ats),
             )

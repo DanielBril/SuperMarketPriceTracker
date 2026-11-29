@@ -230,6 +230,68 @@ def test_no_readonly_logging_file_handler_and_compressed_output() -> None:
         cleanup_tmpdir(tmp)
 
 
+def test_deduplicate_latest_files_and_cerberus_entry_selector() -> None:
+    from app.ingestion.scraper_runner import (
+        _cerberus_select_latest_entries,
+        deduplicate_latest_files,
+        extract_file_store_and_timestamp,
+    )
+
+    assert extract_file_store_and_timestamp("PriceFull7290058140886-001-055-20261129-121500.gz") == (
+        "55",
+        "20261129121500",
+    )
+    assert extract_file_store_and_timestamp("PriceFull7290696200003-004-202611290600.gz") == (
+        "4",
+        "20261129060000",
+    )
+    assert extract_file_store_and_timestamp("Stores7290058140886-000-20261129-050500.xml") == (
+        None,
+        "20261129050500",
+    )
+
+    # Deduplication on disk keeps newest per store and unlinks older snapshots
+    tmp = make_run_chain_tmpdir("test_dedup", "RAMI_LEVY")
+    try:
+        f_old = tmp / "PriceFull7290058140886-001-001-20261129-001017.gz"
+        f_new = tmp / "PriceFull7290058140886-001-001-20261129-121500.gz"
+        f_other = tmp / "PriceFull7290058140886-001-007-20261129-001017.gz"
+        for p in (f_old, f_new, f_other):
+            p.write_bytes(b"dummy")
+
+        kept = deduplicate_latest_files([f_old, f_new, f_other], per_store=True)
+        assert [p.name for p in kept] == [f_new.name, f_other.name]
+        assert not f_old.exists()
+        assert f_new.exists()
+        assert f_other.exists()
+    finally:
+        cleanup_tmpdir(tmp)
+
+    # Cerberus entry selector separates Price delta from PriceFull and deduplicates per store
+    entries = [
+        {"value": "PriceFull7290058140886-001-001-20261129-001017.gz", "time": "2026-11-29T00:10:17Z"},
+        {"value": "PriceFull7290058140886-001-001-20261129-121500.gz", "time": "2026-11-29T12:15:00Z"},
+        {"value": "Price7290058140886-001-001-20261129-090004.gz", "time": "2026-11-29T09:00:04Z"},
+        {"value": "Price7290058140886-001-001-20261129-130004.gz", "time": "2026-11-29T13:00:04Z"},
+        {"value": "PromoFull7290058140886-001-001-20261129-121557.gz", "time": "2026-11-29T12:15:57Z"},
+        {"value": "Stores7290058140886-000-20261128-050500.xml", "time": "2026-11-28T05:05:00Z"},
+        {"value": "Stores7290058140886-000-20261129-050500.xml", "time": "2026-11-29T05:05:00Z"},
+    ]
+    assert _cerberus_select_latest_entries(
+        entries, prefix="pricefull", target_store_ids={"1"}, per_store=True
+    ) == ["PriceFull7290058140886-001-001-20261129-121500.gz"]
+    assert _cerberus_select_latest_entries(
+        entries,
+        prefix="price",
+        exclude_prefix="pricefull",
+        target_store_ids={"1"},
+        per_store=True,
+    ) == ["Price7290058140886-001-001-20261129-130004.gz"]
+    assert _cerberus_select_latest_entries(entries, prefix="stores", per_store=False) == [
+        "Stores7290058140886-000-20261129-050500.xml"
+    ]
+
+
 def test_geocoder_local_fallback_without_network() -> None:
     res = geocode_address("הרצל 10", "תל אביב", allow_external=False)
     assert res is not None

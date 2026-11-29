@@ -13,11 +13,23 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
 TMP_DUMPS_ROOT = Path("/tmp/dumps")
 TMP_CACHE_ROOT = Path("/tmp/il_scraper_cache")
+CERBERUS_BASE_URL = "https://url.retail.publishedprices.co.il"
+_CSRF_META_RE = re.compile(
+    r"""<meta\s+name=["']csrftoken["']\s+content=["']([^"']+)["']""",
+    re.IGNORECASE,
+)
+_CSRF_INPUT_RE = re.compile(
+    r"""name=["']csrftoken["'][^>]*value=["']([^"']+)["']""",
+    re.IGNORECASE,
+)
 
 # MultiPageWeb chains paginate hundreds of HTML pages when store_id=None;
 # querying per store_id fetches 1 page per store and is orders of magnitude faster.
@@ -82,8 +94,6 @@ def configure_tmp_scraper_environment() -> None:
     except Exception:  # noqa: BLE001
         logger.debug("Could not patch il_supermarket_scarper file_cache._CACHE_DIR")
 
-    # Cerberus FTP servers (Rami Levy, Yohananof, etc.) sometimes return private PASV IPs
-    # behind NAT when accessed from cloud VMs; trusting the server host avoids PASV timeouts.
     try:
         ftplib.FTP.trust_server_pasv_ipv4_address = True
         ftplib.FTP_TLS.trust_server_pasv_ipv4_address = True
@@ -99,6 +109,90 @@ class DownloadedChainFiles:
     price_files: list[Path] = field(default_factory=list)
     promo_files: list[Path] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+
+
+def extract_file_store_and_timestamp(filename: str) -> tuple[str | None, str]:
+    """Parse normalized (store_id, sortable_timestamp) from Israeli price-transparency filenames.
+
+    Supports both:
+    - 2026 v2: PriceFull7290058140886-001-055-20261129-121500.gz
+    - Classic v1: PriceFull7290696200003-004-202611290600.gz
+    - Stores: Stores7290058140886-000-20261129-050500.xml
+    """
+    stem = Path(filename).name
+    for _ in range(2):
+        lower = stem.lower()
+        if lower.endswith(".gz"):
+            stem = stem[:-3]
+        elif lower.endswith((".zip", ".xml")):
+            stem = stem[:-4]
+        else:
+            break
+
+    is_store_file = stem.lower().startswith("store")
+    parts = stem.split("-")
+
+    # 2026 v2: ...-<YYYYMMDD>-<HHMMSS>
+    if (
+        len(parts) >= 4
+        and parts[-2].isdigit()
+        and len(parts[-2]) == 8
+        and parts[-1].isdigit()
+        and 4 <= len(parts[-1]) <= 6
+    ):
+        ts = parts[-2] + parts[-1].ljust(6, "0")
+        if is_store_file:
+            return None, ts
+        sid_raw = parts[-3]
+        sid = (sid_raw.lstrip("0") or "0") if sid_raw.isdigit() else sid_raw
+        return sid, ts
+
+    # Classic v1: ...-<store>-<YYYYMMDDHHMM[SS]>
+    if len(parts) >= 3 and parts[-1].isdigit() and 8 <= len(parts[-1]) <= 14:
+        ts = parts[-1].ljust(14, "0")
+        if is_store_file:
+            return None, ts
+        sid_raw = parts[-2]
+        sid = (sid_raw.lstrip("0") or "0") if sid_raw.isdigit() else sid_raw
+        return sid, ts
+
+    return None, stem
+
+
+def deduplicate_latest_files(paths: list[Path], *, per_store: bool = True) -> list[Path]:
+    """Keep only the single newest file overall (per_store=False) or per store_id, unlinking older copies."""
+    if len(paths) <= 1:
+        return list(paths)
+
+    if not per_store:
+        ranked = sorted(
+            paths,
+            key=lambda p: (extract_file_store_and_timestamp(p.name)[1], p.name),
+            reverse=True,
+        )
+        winner = ranked[0]
+        for loser in ranked[1:]:
+            loser.unlink(missing_ok=True)
+        return [winner]
+
+    grouped: dict[str, list[Path]] = {}
+    for p in paths:
+        sid, _ = extract_file_store_and_timestamp(p.name)
+        group_key = sid if sid is not None else p.name
+        grouped.setdefault(group_key, []).append(p)
+
+    winners: list[Path] = []
+    for group_paths in grouped.values():
+        ranked = sorted(
+            group_paths,
+            key=lambda p: (extract_file_store_and_timestamp(p.name)[1], p.name),
+            reverse=True,
+        )
+        winners.append(ranked[0])
+        for loser in ranked[1:]:
+            loser.unlink(missing_ok=True)
+
+    return sorted(winners, key=lambda p: p.name)
 
 
 def _classify_downloaded_files(directory: Path) -> tuple[list[Path], list[Path], list[Path]]:
@@ -153,6 +247,299 @@ def _build_scraper_instance(scraper_key: str, work_dir: Path) -> Any:
     return scraper
 
 
+def _is_cerberus_scraper(scraper: Any) -> bool:
+    """Detect Cerberus chains (Rami Levy, Yohananof, Osher Ad, Tiv Taam, etc.)."""
+    if getattr(scraper, "ftp_host", "") == "url.retail.publishedprices.co.il":
+        return True
+    return any(cls.__name__ == "Cerberus" for cls in type(scraper).__mro__)
+
+
+def _extract_cerberus_csrf(html: str) -> str:
+    match = _CSRF_META_RE.search(html) or _CSRF_INPUT_RE.search(html)
+    return match.group(1) if match else ""
+
+
+def _cerberus_select_latest_entries(
+    entries: list[dict[str, Any]],
+    *,
+    prefix: str,
+    exclude_prefix: str | None = None,
+    target_store_ids: set[str] | None = None,
+    per_store: bool = True,
+    max_entries: int | None = None,
+) -> list[str]:
+    """Select strictly the newest filename overall or per store_id from Cerberus JSON dir entries."""
+    prefix_l = prefix.lower()
+    excl_l = exclude_prefix.lower() if exclude_prefix else None
+
+    candidates: list[tuple[str | None, str, str, str]] = []
+    for item in entries:
+        fname = str(item.get("value") or item.get("name") or "").strip()
+        if not fname:
+            continue
+        lower = fname.lower()
+        if lower.endswith((".txt", ".json", ".log")) or not lower.startswith(prefix_l):
+            continue
+        if excl_l and lower.startswith(excl_l):
+            continue
+
+        sid, ts = extract_file_store_and_timestamp(fname)
+        if target_store_ids is not None and (sid is None or sid not in target_store_ids):
+            continue
+        mtime = str(item.get("time") or "")
+        candidates.append((sid, ts, mtime, fname))
+
+    if not candidates:
+        return []
+
+    if not per_store:
+        candidates.sort(key=lambda c: (c[1], c[2], c[3]), reverse=True)
+        return [candidates[0][3]]
+
+    best_by_store: dict[str, tuple[str, str, str]] = {}
+    for sid, ts, mtime, fname in candidates:
+        key = sid if sid is not None else fname
+        rank = (ts, mtime, fname)
+        prev = best_by_store.get(key)
+        if prev is None or rank > prev:
+            best_by_store[key] = rank
+
+    ranked = sorted(best_by_store.values(), key=lambda r: (r[0], r[1], r[2]), reverse=True)
+    if max_entries is not None and max_entries > 0:
+        ranked = ranked[:max_entries]
+    return [r[2] for r in ranked]
+
+
+async def _cerberus_login(client: httpx.AsyncClient, username: str, password: str) -> str:
+    """Authenticate against Cerberus HTTPS portal (port 443) and return active CSRF token."""
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            r1 = await client.get(f"{CERBERUS_BASE_URL}/login")
+            r1.raise_for_status()
+            csrf1 = _extract_cerberus_csrf(r1.text)
+            r2 = await client.post(
+                f"{CERBERUS_BASE_URL}/login/user",
+                data={
+                    "username": username,
+                    "password": password,
+                    "csrftoken": csrf1,
+                    "r": "",
+                },
+            )
+            r2.raise_for_status()
+            csrf2 = _extract_cerberus_csrf(r2.text) or csrf1
+            if not csrf2:
+                raise RuntimeError("Cerberus HTTPS login did not return a CSRF token")
+            return csrf2
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            last_exc = exc
+            if attempt < 2:
+                await asyncio.sleep(0.8 * (attempt + 1))
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("Cerberus HTTPS login failed")
+
+
+async def _cerberus_list_dir(
+    client: httpx.AsyncClient,
+    csrf_token: str,
+    *,
+    search_query: str,
+    max_items: int = 200,
+) -> list[dict[str, Any]]:
+    """Query Cerberus DataTables JSON directory listing over HTTPS with transient retry."""
+    for attempt in range(2):
+        try:
+            resp = await client.post(
+                f"{CERBERUS_BASE_URL}/file/json/dir",
+                headers={
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Referer": f"{CERBERUS_BASE_URL}/file",
+                },
+                data={
+                    "cd": "/",
+                    "csrftoken": csrf_token,
+                    "sEcho": "1",
+                    "iDisplayStart": "0",
+                    "iDisplayLength": str(max_items),
+                    "sSearch": search_query,
+                },
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            aa_data = payload.get("aaData", [])
+            return aa_data if isinstance(aa_data, list) else []
+        except (httpx.TimeoutException, httpx.TransportError):
+            if attempt == 0:
+                await asyncio.sleep(0.8)
+                continue
+            raise
+    return []
+
+
+async def _cerberus_download_file(
+    client: httpx.AsyncClient,
+    filename: str,
+    dest_dir: Path,
+) -> Path:
+    """Stream-download a single file from Cerberus HTTPS portal directly to /tmp (compressed)."""
+    safe_name = Path(filename).name
+    dest_path = dest_dir / safe_name
+    url = f"{CERBERUS_BASE_URL}/file/d/{quote(safe_name)}"
+    for attempt in range(2):
+        try:
+            async with client.stream(
+                "GET",
+                url,
+                headers={"Accept-Encoding": "identity"},
+            ) as resp:
+                resp.raise_for_status()
+                with dest_path.open("wb") as fh:
+                    async for chunk in resp.aiter_raw(chunk_size=32768):
+                        fh.write(chunk)
+            return dest_path
+        except (httpx.TimeoutException, httpx.TransportError):
+            dest_path.unlink(missing_ok=True)
+            if attempt == 0:
+                await asyncio.sleep(0.8)
+                continue
+            raise
+    return dest_path
+
+
+def _make_cerberus_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        verify=False,
+        follow_redirects=True,
+        timeout=httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=10.0),
+        headers={"User-Agent": "Mozilla/5.0 (compatible; SuperMarketPriceTracker/1.0)"},
+    )
+
+
+async def _download_cerberus_store_files(
+    scraper: Any,
+    work_dir: Path,
+    *,
+    timeout_sec: float,
+) -> tuple[list[Path], list[str]]:
+    """Download the latest Stores XML/GZ file over Cerberus HTTPS (avoids FTP PASV blocks)."""
+    storage_dir = work_dir / "files"
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    username = str(getattr(scraper, "ftp_username", ""))
+    password = str(getattr(scraper, "ftp_password", ""))
+
+    async def _run() -> tuple[list[Path], list[str]]:
+        async with _make_cerberus_client() as client:
+            csrf = await _cerberus_login(client, username, password)
+            entries = await _cerberus_list_dir(client, csrf, search_query="Stores", max_items=50)
+            selected = _cerberus_select_latest_entries(
+                entries,
+                prefix="stores",
+                per_store=False,
+            )
+            if not selected:
+                return [], []
+            saved = await _cerberus_download_file(client, selected[0], storage_dir)
+            return [saved], []
+
+    return await asyncio.wait_for(_run(), timeout=timeout_sec)
+
+
+async def _download_cerberus_price_and_promo_files(
+    scraper: Any,
+    work_dir: Path,
+    *,
+    mode: str,
+    numeric_ids: list[int],
+    max_files_per_type: int | None,
+    timeout_sec: float,
+) -> tuple[list[Path], list[Path], list[str]]:
+    """Download strictly the latest Price/Promo files per target store over Cerberus HTTPS."""
+    storage_dir = work_dir / "files"
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    username = str(getattr(scraper, "ftp_username", ""))
+    password = str(getattr(scraper, "ftp_password", ""))
+
+    if mode == "hourly_delta":
+        price_prefix, price_excl = "price", "pricefull"
+        promo_prefix, promo_excl = "promo", "promofull"
+    else:
+        price_prefix, price_excl = "pricefull", None
+        promo_prefix, promo_excl = "promofull", None
+
+    target_set: set[str] | None = {str(sid) for sid in numeric_ids} if numeric_ids else None
+    errors: list[str] = []
+
+    async def _run() -> tuple[list[Path], list[Path], list[str]]:
+        price_paths: list[Path] = []
+        promo_paths: list[Path] = []
+        async with _make_cerberus_client() as client:
+            csrf = await _cerberus_login(client, username, password)
+            all_entries: list[dict[str, Any]] = []
+
+            if mode == "hourly_delta" and numeric_ids:
+                current_year = time.gmtime().tm_year
+                for sid in numeric_ids:
+                    padded = str(sid).zfill(3)
+                    store_entries = await _cerberus_list_dir(
+                        client,
+                        csrf,
+                        search_query=f"-{padded}-{current_year}",
+                        max_items=100,
+                    )
+                    if not store_entries and len(padded) == 3:
+                        store_entries = await _cerberus_list_dir(
+                            client,
+                            csrf,
+                            search_query=f"-{str(sid).zfill(4)}-{current_year}",
+                            max_items=100,
+                        )
+                    all_entries.extend(store_entries)
+            else:
+                # PriceFull/PromoFull typically have <350 files chain-wide: 2 bulk requests list all stores!
+                for q in ("PriceFull", "PromoFull") if mode != "hourly_delta" else ("Price", "Promo"):
+                    all_entries.extend(
+                        await _cerberus_list_dir(client, csrf, search_query=q, max_items=500)
+                    )
+
+            per_type_cap = max_files_per_type or (len(numeric_ids) if numeric_ids else 5)
+            selected_prices = _cerberus_select_latest_entries(
+                all_entries,
+                prefix=price_prefix,
+                exclude_prefix=price_excl,
+                target_store_ids=target_set,
+                per_store=True,
+                max_entries=per_type_cap,
+            )
+            selected_promos = _cerberus_select_latest_entries(
+                all_entries,
+                prefix=promo_prefix,
+                exclude_prefix=promo_excl,
+                target_store_ids=target_set,
+                per_store=True,
+                max_entries=per_type_cap,
+            )
+
+            for fname in selected_prices:
+                try:
+                    price_paths.append(await _cerberus_download_file(client, fname, storage_dir))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"Download {fname}: {exc}")
+
+            for fname in selected_promos:
+                try:
+                    promo_paths.append(await _cerberus_download_file(client, fname, storage_dir))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"Download {fname}: {exc}")
+
+        return price_paths, promo_paths, errors
+
+    return await asyncio.wait_for(_run(), timeout=timeout_sec)
+
+
 async def _run_scrape_iter(
     scraper: Any,
     *,
@@ -186,6 +573,10 @@ async def download_store_files(
     from il_supermarket_scarper import FileTypesFilters
 
     scraper = _build_scraper_instance(scraper_key, work_dir)
+
+    if _is_cerberus_scraper(scraper):
+        return await _download_cerberus_store_files(scraper, work_dir, timeout_sec=timeout_sec)
+
     errors = await asyncio.wait_for(
         _run_scrape_iter(
             scraper,
@@ -195,7 +586,7 @@ async def download_store_files(
         timeout=timeout_sec,
     )
     store_files, _, _ = _classify_downloaded_files(work_dir / "files")
-    return store_files, errors
+    return deduplicate_latest_files(store_files, per_store=False), errors
 
 
 async def download_price_and_promo_files(
@@ -229,6 +620,16 @@ async def download_price_and_promo_files(
                 val = int(cleaned)
                 if val not in numeric_ids:
                     numeric_ids.append(val)
+
+    if _is_cerberus_scraper(scraper):
+        return await _download_cerberus_price_and_promo_files(
+            scraper,
+            work_dir,
+            mode=mode,
+            numeric_ids=numeric_ids,
+            max_files_per_type=max_files_per_type,
+            timeout_sec=timeout_sec,
+        )
 
     async def _execute() -> None:
         if numeric_ids and scraper_key in _MULTIPAGE_CHAINS:
@@ -275,7 +676,11 @@ async def download_price_and_promo_files(
 
     await asyncio.wait_for(_execute(), timeout=timeout_sec)
     _, price_files, promo_files = _classify_downloaded_files(work_dir / "files")
-    return price_files, promo_files, errors
+    return (
+        deduplicate_latest_files(price_files, per_store=True),
+        deduplicate_latest_files(promo_files, per_store=True),
+        errors,
+    )
 
 
 def make_run_chain_tmpdir(run_id: int | str, scraper_key: str) -> Path:

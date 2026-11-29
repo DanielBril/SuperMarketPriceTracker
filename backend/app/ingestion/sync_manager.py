@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,7 @@ from app.api.settings import load_app_settings
 from app.ingestion.geocoder import geocode_stores_in_db
 from app.ingestion.scraper_runner import (
     cleanup_tmpdir,
+    deduplicate_latest_files,
     download_price_and_promo_files,
     download_store_files,
     make_run_chain_tmpdir,
@@ -36,6 +37,8 @@ DEFAULT_SMART_RADIUS_MAX_STORES = 5
 DEFAULT_FULL_MAX_STORES = 10
 DEFAULT_NO_HOME_FALLBACK_STORES = 3
 STORE_DOWNLOAD_CHUNK_SIZE = 5
+STORES_CACHE_TTL_DAYS = 7
+DELTA_SYNC_FRESHNESS_HOURS = 18
 
 
 def _iso(dt: Any) -> str | None:
@@ -211,6 +214,10 @@ def _ingest_files_for_chain(
     prices_upserted = 0
     promos_upserted = 0
 
+    store_files = deduplicate_latest_files(store_files, per_store=False)
+    price_files = deduplicate_latest_files(price_files, per_store=True)
+    promo_files = deduplicate_latest_files(promo_files, per_store=True)
+
     for sf in store_files:
         try:
             parsed_stores = parse_stores_xml(sf, default_chain_id=chain_official_id)
@@ -280,7 +287,11 @@ async def sync_single_chain(
             raise KeyError(f"Sync run {run_id} not found")
 
         cur.execute(
-            "SELECT id, chain_id, scraper_key, name_he FROM public.chains WHERE scraper_key = %s",
+            """
+            SELECT id, chain_id, scraper_key, name_he, last_synced_at
+            FROM public.chains
+            WHERE scraper_key = %s
+            """,
             (scraper_key,),
         )
         chain_row = cur.fetchone()
@@ -300,11 +311,30 @@ async def sync_single_chain(
 
     chain_db_id = int(chain_row["id"])
     chain_official_id = str(chain_row["chain_id"] or "")
+    last_synced_at: datetime | None = chain_row["last_synced_at"]
+    if isinstance(last_synced_at, datetime) and last_synced_at.tzinfo is None:
+        last_synced_at = last_synced_at.replace(tzinfo=UTC)
+
     mode = str(run_row["mode"])
     settings = load_app_settings(conn)
     home_lat = settings.get("home_lat")
     home_lng = settings.get("home_lng")
     sync_radius_km = float(settings.get("sync_radius_km") or 25.0)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT COUNT(*)::INT AS cnt FROM public.stores WHERE chain_db_id = %s",
+            (chain_db_id,),
+        )
+        existing_stores_count = int(cur.fetchone()["cnt"])
+
+    now_utc = datetime.now(UTC)
+    stores_fresh = (
+        mode != "full"
+        and existing_stores_count > 0
+        and last_synced_at is not None
+        and (now_utc - last_synced_at) <= timedelta(days=STORES_CACHE_TTL_DAYS)
+    )
 
     work_dir = make_run_chain_tmpdir(run_id, scraper_key)
     stores_synced = 0
@@ -312,26 +342,33 @@ async def sync_single_chain(
     promos_upserted = 0
     status = "completed"
     error_message: str | None = None
+    used_incremental_delta = False
 
     try:
-        # Stage 1: Download & ingest nationwide Stores XML first so smart-radius can pick nearby stores
-        stores_dir = work_dir / "stores"
-        store_files, store_errs = await download_store_files(
-            scraper_key,
-            stores_dir,
-            timeout_sec=min(40.0, chain_timeout_sec),
-        )
-        if store_files:
-            s_count, _, _ = _ingest_files_for_chain(
-                conn,
-                chain_db_id,
-                chain_official_id,
-                store_files=store_files,
-                price_files=[],
-                promo_files=[],
+        # Stage 1: Download & ingest nationwide Stores XML (or reuse fresh cached stores in DB)
+        store_errs: list[str] = []
+        if stores_fresh:
+            stores_synced = existing_stores_count
+        else:
+            stores_dir = work_dir / "stores"
+            store_files, store_errs = await download_store_files(
+                scraper_key,
+                stores_dir,
+                timeout_sec=min(60.0, chain_timeout_sec),
             )
-            stores_synced += s_count
-        cleanup_tmpdir(stores_dir)
+            if store_files:
+                s_count, _, _ = _ingest_files_for_chain(
+                    conn,
+                    chain_db_id,
+                    chain_official_id,
+                    store_files=store_files,
+                    price_files=[],
+                    promo_files=[],
+                )
+                stores_synced += s_count
+            elif existing_stores_count > 0:
+                stores_synced = existing_stores_count
+            cleanup_tmpdir(stores_dir)
 
         # Stage 2: Determine target store IDs (radius-filtered & non-blacklisted in smart_radius mode)
         target_store_ids = _select_target_store_ids_for_chain(
@@ -345,7 +382,33 @@ async def sync_single_chain(
             max_stores=max_stores,
         )
 
-        # Stage 3: Download & ingest Prices and Promos in small chunks with immediate /tmp cleanup
+        # Stage 3: Decide full catalog vs fast incremental hourly delta
+        effective_mode = mode
+        if mode == "hourly_delta":
+            used_incremental_delta = True
+        elif (
+            mode == "smart_radius"
+            and last_synced_at is not None
+            and (now_utc - last_synced_at) <= timedelta(hours=DELTA_SYNC_FRESHNESS_HOURS)
+            and target_store_ids
+        ):
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT COUNT(DISTINCT s.store_id)::INT AS covered
+                    FROM public.stores s
+                    JOIN public.store_prices sp ON sp.store_db_id = s.id
+                    WHERE s.chain_db_id = %s
+                      AND s.store_id = ANY(%s::text[])
+                    """,
+                    (chain_db_id, target_store_ids),
+                )
+                covered = int(cur.fetchone()["covered"])
+            if covered >= max(1, len(target_store_ids) // 2):
+                effective_mode = "hourly_delta"
+                used_incremental_delta = True
+
+        # Download & ingest Prices and Promos in small chunks with immediate /tmp cleanup
         data_errs: list[str] = []
         if stores_synced == 0 and not target_store_ids:
             chunks: list[list[str] | None] = []
@@ -367,10 +430,10 @@ async def sync_single_chain(
                 price_files, promo_files, c_errs = await download_price_and_promo_files(
                     scraper_key,
                     chunk_dir,
-                    mode=mode,
+                    mode=effective_mode,
                     target_store_ids=store_chunk,
                     max_files_per_type=chunk_limit,
-                    timeout_sec=min(55.0, remaining_timeout),
+                    timeout_sec=min(110.0, remaining_timeout),
                 )
                 data_errs.extend(c_errs)
 
@@ -388,12 +451,20 @@ async def sync_single_chain(
                 cleanup_tmpdir(chunk_dir)
 
         all_errs = [*store_errs, *data_errs]
-        if stores_synced == 0 and prices_upserted == 0 and promos_upserted == 0:
+        nothing_fetched = prices_upserted == 0 and promos_upserted == 0
+        if stores_synced == 0 and nothing_fetched:
             status = "failed"
             error_message = (
                 "; ".join(all_errs)[:500]
                 if all_errs
                 else 'פורטל הרשת לא החזיר קבצים (ייתכן חסימה משרתי ענן בחו"ל או עומס זמני)'
+            )
+        elif stores_fresh and not used_incremental_delta and nothing_fetched:
+            status = "failed"
+            error_message = (
+                "; ".join(all_errs)[:500]
+                if all_errs
+                else 'פורטל הרשת לא החזיר קבצי מחירים (ייתכן עומס זמני — ניתן לנסות שוב)'
             )
         elif all_errs:
             error_message = "; ".join(all_errs)[:500]
@@ -495,6 +566,7 @@ async def sync_single_chain(
         "promos_upserted": promos_upserted,
         "duration_ms": duration_ms,
         "error_message": error_message,
+        "used_delta": used_incremental_delta,
     }
 
 
@@ -619,25 +691,39 @@ def get_sync_status(conn: Connection[Any]) -> dict[str, Any]:
             cur.execute(
                 """
                 SELECT
-                    l.scraper_key,
-                    COALESCE(c.name_he, l.scraper_key) AS name_he,
-                    l.status,
-                    l.stores_synced,
-                    l.prices_upserted,
-                    l.promos_upserted,
+                    c.id AS chain_id,
+                    c.scraper_key,
+                    c.name_he,
+                    COALESCE(l.status, 'pending') AS status,
+                    COALESCE(l.stores_synced, 0) AS stores_synced,
+                    COALESCE(l.prices_upserted, 0) AS prices_upserted,
+                    COALESCE(l.promos_upserted, 0) AS promos_upserted,
                     l.error_message,
                     l.duration_ms,
                     l.updated_at
-                FROM public.sync_chain_logs l
-                LEFT JOIN public.chains c ON c.scraper_key = l.scraper_key
-                WHERE l.run_id = %s
-                ORDER BY l.id ASC
-                """,
-                (latest["id"],),
+                FROM public.chains c
+                LEFT JOIN LATERAL (
+                    SELECT
+                        status,
+                        stores_synced,
+                        prices_upserted,
+                        promos_upserted,
+                        error_message,
+                        duration_ms,
+                        updated_at
+                    FROM public.sync_chain_logs
+                    WHERE scraper_key = c.scraper_key
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT 1
+                ) l ON TRUE
+                WHERE c.enabled = TRUE
+                ORDER BY c.id ASC
+                """
             )
             for row in cur.fetchall():
                 chain_logs.append(
                     {
+                        "chain_id": int(row["chain_id"]),
                         "scraper_key": str(row["scraper_key"]),
                         "name_he": str(row["name_he"]),
                         "status": str(row["status"]),

@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { api, type SyncCompleteResponse, type SyncStatusResponse } from "@/lib/api";
 
 export interface LiveChainProgress {
+  chain_id?: number | null;
   scraper_key: string;
   name_he: string;
   status: "pending" | "running" | "completed" | "failed";
@@ -12,6 +13,7 @@ export interface LiveChainProgress {
   promos_upserted: number;
   duration_ms: number | null;
   error_message: string | null;
+  used_delta?: boolean;
 }
 
 export function useSyncPipeline() {
@@ -24,27 +26,80 @@ export function useSyncPipeline() {
   const startSync = useCallback(
     async (
       mode: "smart_radius" | "full" = "smart_radius",
-      onComplete?: (status: SyncStatusResponse) => void
+      onComplete?: (status: SyncStatusResponse) => void,
+      options?: {
+        chainIds?: number[];
+        seedLogs?: LiveChainProgress[];
+      }
     ) => {
       setRunning(true);
       setError(null);
       setSummary(null);
 
       try {
-        const init = await api.syncInit(mode);
+        const chainIds = options?.chainIds;
+        const isSingleChain = Boolean(chainIds && chainIds.length > 0);
+        const init = await api.syncInit(mode, chainIds);
         setRunId(init.run_id);
-        setChainProgress(
-          init.chains.map((c) => ({
-            scraper_key: c.scraper_key,
-            name_he: c.name_he,
-            status: "pending",
-            stores_synced: 0,
-            prices_upserted: 0,
-            promos_upserted: 0,
-            duration_ms: null,
-            error_message: null,
-          }))
-        );
+
+        if (isSingleChain) {
+          const targetKeys = new Set(init.chains.map((c) => c.scraper_key));
+          setChainProgress((prev) => {
+            const base = prev.length > 0 ? prev : options?.seedLogs || [];
+            if (base.length === 0) {
+              return init.chains.map((c) => ({
+                chain_id: c.id,
+                scraper_key: c.scraper_key,
+                name_he: c.name_he,
+                status: "pending" as const,
+                stores_synced: 0,
+                prices_upserted: 0,
+                promos_upserted: 0,
+                duration_ms: null,
+                error_message: null,
+              }));
+            }
+            const next = base.map((item) =>
+              targetKeys.has(item.scraper_key)
+                ? {
+                    ...item,
+                    status: "pending" as const,
+                    error_message: null,
+                  }
+                : item
+            );
+            for (const c of init.chains) {
+              if (!next.some((item) => item.scraper_key === c.scraper_key)) {
+                next.push({
+                  chain_id: c.id,
+                  scraper_key: c.scraper_key,
+                  name_he: c.name_he,
+                  status: "pending",
+                  stores_synced: 0,
+                  prices_upserted: 0,
+                  promos_upserted: 0,
+                  duration_ms: null,
+                  error_message: null,
+                });
+              }
+            }
+            return next;
+          });
+        } else {
+          setChainProgress(
+            init.chains.map((c) => ({
+              chain_id: c.id,
+              scraper_key: c.scraper_key,
+              name_he: c.name_he,
+              status: "pending",
+              stores_synced: 0,
+              prices_upserted: 0,
+              promos_upserted: 0,
+              duration_ms: null,
+              error_message: null,
+            }))
+          );
+        }
 
         // Process 1 chain at a time so warm Vercel Fluid Compute instances never contend for 512MB /tmp
         const queue = [...init.chains];
@@ -76,6 +131,7 @@ export function useSyncPipeline() {
                         promos_upserted: res.promos_upserted,
                         duration_ms: res.duration_ms,
                         error_message: res.error_message,
+                        used_delta: res.used_delta,
                       }
                     : item
                 )
