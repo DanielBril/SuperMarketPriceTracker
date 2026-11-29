@@ -145,11 +145,14 @@ def compute_effective_price(
         if promo.discounted_price is not None and promo.discounted_price > 0:
             if min_qty <= 1:
                 if promo.discounted_price < regular_price:
-                    applicable = min(quantity, max_qty) if max_qty is not None else quantity
-                    rem = quantity - applicable
-                    candidate_totals.append(
-                        quantize_nis(applicable * promo.discounted_price + rem * regular_price)
-                    )
+                    # Guard against bogus >85% compensation coupons on single-unit items
+                    unit_disc_pct = (regular_price - promo.discounted_price) / regular_price * HUNDRED
+                    if unit_disc_pct <= Decimal("85.0"):
+                        applicable = min(quantity, max_qty) if max_qty is not None else quantity
+                        rem = quantity - applicable
+                        candidate_totals.append(
+                            quantize_nis(applicable * promo.discounted_price + rem * regular_price)
+                        )
             else:
                 if quantity >= min_qty:
                     applicable = min(quantity, max_qty) if max_qty is not None else quantity
@@ -159,7 +162,7 @@ def compute_effective_price(
                         bundle_total = quantize_nis(
                             Decimal(bundles) * promo.discounted_price + rem * regular_price
                         )
-                        if bundle_total < regular_total:
+                        if bundle_total > 0 and bundle_total < regular_total:
                             candidate_totals.append(bundle_total)
                 else:
                     summary_desc = (promo.description or "").strip()
@@ -168,8 +171,8 @@ def compute_effective_price(
                         summary_desc = f"{qty_label} ב-{quantize_nis(promo.discounted_price)} ₪"
                     informational_tip = f"טיפ: במבצע {summary_desc}"
 
-        # 2. Percentage discount (discount_rate)
-        if promo.discount_rate is not None and Decimal(0) < promo.discount_rate <= HUNDRED:
+        # 2. Percentage discount (discount_rate; ignore >85% cashier compensation coupons)
+        if promo.discount_rate is not None and Decimal(0) < promo.discount_rate <= Decimal("85.0"):
             if quantity >= min_qty:
                 applicable = min(quantity, max_qty) if max_qty is not None else quantity
                 rem = quantity - applicable
@@ -177,7 +180,7 @@ def compute_effective_price(
                     applicable * regular_price * (Decimal(1) - promo.discount_rate / HUNDRED)
                     + rem * regular_price
                 )
-                if pct_total < regular_total:
+                if pct_total > 0 and pct_total < regular_total:
                     candidate_totals.append(pct_total)
             elif informational_tip is None:
                 summary_desc = (promo.description or f"{promo.discount_rate}% הנחה").strip()

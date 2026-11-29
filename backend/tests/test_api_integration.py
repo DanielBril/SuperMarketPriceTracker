@@ -62,7 +62,7 @@ def test_geo_search_and_full_search_blacklist_favorite_shopping_list_flow() -> N
             for code, cname, norm, is_w in (
                 ("7297770000001", "קוטג' תנובה 5% 250 גרם", "קוטג תנובה 5% 250 גרם", False),
                 ("7297770000002", "שמן זית כתית 750 מל", "שמן זית כתית 750 מל", False),
-                ("7290027600007:777", "מלפפונים טריים", "מלפפונים טריים", True),
+                ("7290027600007:777", "מלפפוניטסט777 טריים", "מלפפוניטסט777 טריים", True),
             ):
                 cur.execute(
                     """
@@ -172,7 +172,7 @@ def test_geo_search_and_full_search_blacklist_favorite_shopping_list_flow() -> N
 
         it3 = client.post(
             "/api/shopping-list/items",
-            json={"label": "מלפפונים", "match_type": "query", "search_query": "מלפפונים", "category": "ירקות ופירות", "quantity": 2},
+            json={"label": "מלפפוניטסט777", "match_type": "query", "search_query": "מלפפוניטסט777", "category": "ירקות ופירות", "quantity": 2},
         )
         assert it3.status_code == 201
         created_list_ids.append(it3.json()["id"])

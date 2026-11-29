@@ -302,10 +302,13 @@ def search_product_prices(
                             extensions.similarity(p.normalized_text, %s) AS sim_score
                         FROM public.products p
                         WHERE {clauses}
-                        ORDER BY sim_score DESC, LENGTH(p.canonical_name) ASC
+                        ORDER BY
+                            (p.normalized_text ILIKE %s) DESC,
+                            sim_score DESC,
+                            LENGTH(p.canonical_name) ASC
                         LIMIT 25
                         """,
-                        [norm_q, *[f"%{t}%" for t in tokens]],
+                        [norm_q, *[f"%{t}%" for t in tokens], f"{norm_q}%"],
                     )
                     prods = cur.fetchall()
                     if not prods and len(norm_q) >= 2:
