@@ -1,0 +1,38 @@
+# Agent & local tooling metadata
+.agents/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Vercel
+.vercel/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+
+# Scraper temporary outputs & caches
+dumps/
+.cache/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db

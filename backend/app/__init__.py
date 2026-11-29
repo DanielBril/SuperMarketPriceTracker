@@ -1,0 +1,1 @@
+"""SuperMarketPriceTracker backend package."""
