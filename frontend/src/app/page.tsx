@@ -179,37 +179,92 @@ export default function ProductSearchPage() {
     runSearch({ q: activeQuery, item_code: activeCode });
   };
 
-  const { displayedResults, extraBranchesByStoreId, hasMixedBarcodes } = useMemo(() => {
-    const all = data?.results || [];
-    const countsByChain = new Map<string, number>();
-    for (const r of all) {
-      const key = r.chain_id || r.chain_name;
-      countsByChain.set(key, (countsByChain.get(key) || 0) + 1);
-    }
-
-    const extraMap = new Map<number, number>();
-    let list = all;
-    if (onePerChain) {
-      const seenChains = new Set<string>();
-      const grouped: ProductSearchResultItem[] = [];
+  const { displayedResults, extraBranchesByStoreId, hasMixedBarcodes, displayedCheapestPrice } =
+    useMemo(() => {
+      const all = data?.results || [];
+      const countsByChain = new Map<string, number>();
       for (const r of all) {
         const key = r.chain_id || r.chain_name;
-        if (!seenChains.has(key)) {
-          seenChains.add(key);
-          grouped.push(r);
+        countsByChain.set(key, (countsByChain.get(key) || 0) + 1);
+      }
+
+      const extraMap = new Map<number, number>();
+      let list = all;
+      if (onePerChain) {
+        const closestByChain = new Map<string, ProductSearchResultItem>();
+        for (const r of all) {
+          const key = r.chain_id || r.chain_name;
+          const prev = closestByChain.get(key);
+          if (!prev) {
+            closestByChain.set(key, r);
+            continue;
+          }
+          const dCurr = r.distance_km;
+          const dPrev = prev.distance_km;
+          let isCloser = false;
+          if (dCurr !== null && dPrev !== null) {
+            if (dCurr !== dPrev) {
+              isCloser = dCurr < dPrev;
+            } else if (r.effective_price !== prev.effective_price) {
+              isCloser = r.effective_price < prev.effective_price;
+            } else if (r.is_favorite !== prev.is_favorite) {
+              isCloser = r.is_favorite;
+            }
+          } else if (dCurr !== null && dPrev === null) {
+            isCloser = true;
+          } else if (dCurr === null && dPrev === null) {
+            if (r.effective_price !== prev.effective_price) {
+              isCloser = r.effective_price < prev.effective_price;
+            } else if (r.is_favorite !== prev.is_favorite) {
+              isCloser = r.is_favorite;
+            }
+          }
+          if (isCloser) {
+            closestByChain.set(key, r);
+          }
+        }
+
+        const grouped = Array.from(closestByChain.values());
+        for (const r of grouped) {
+          const key = r.chain_id || r.chain_name;
           extraMap.set(r.store_db_id, (countsByChain.get(key) || 1) - 1);
         }
-      }
-      list = grouped;
-    }
 
-    const distinctCodes = new Set(list.map((r) => r.item_code));
-    return {
-      displayedResults: list,
-      extraBranchesByStoreId: extraMap,
-      hasMixedBarcodes: !activeCode && distinctCodes.size > 1,
-    };
-  }, [activeCode, data?.results, onePerChain]);
+        if (grouped.length > 0) {
+          const minPrice = Math.min(...grouped.map((r) => r.effective_price));
+          const tolerance = data?.favorite_item_tolerance_nis ?? 2.5;
+          grouped.sort((a, b) => {
+            const rankA =
+              prioritizeFavs && a.is_favorite && a.effective_price - minPrice <= tolerance
+                ? a.effective_price - tolerance
+                : a.effective_price;
+            const rankB =
+              prioritizeFavs && b.is_favorite && b.effective_price - minPrice <= tolerance
+                ? b.effective_price - tolerance
+                : b.effective_price;
+            if (rankA !== rankB) return rankA - rankB;
+            if (a.effective_price !== b.effective_price) return a.effective_price - b.effective_price;
+            return (a.distance_km ?? 999999) - (b.distance_km ?? 999999);
+          });
+          list = grouped.map((r) => ({
+            ...r,
+            is_cheapest: r.effective_price === minPrice,
+          }));
+        } else {
+          list = grouped;
+        }
+      }
+
+      const distinctCodes = new Set(list.map((r) => r.item_code));
+      const minDisplayed =
+        list.length > 0 ? Math.min(...list.map((r) => r.effective_price)) : data?.cheapest_price ?? null;
+      return {
+        displayedResults: list,
+        extraBranchesByStoreId: extraMap,
+        hasMixedBarcodes: !activeCode && distinctCodes.size > 1,
+        displayedCheapestPrice: minDisplayed,
+      };
+    }, [activeCode, data?.cheapest_price, data?.favorite_item_tolerance_nis, data?.results, onePerChain, prioritizeFavs]);
 
   const scrollToStore = (storeDbId: number) => {
     const el = document.getElementById(`store-result-${storeDbId}`);
@@ -266,7 +321,7 @@ export default function ProductSearchPage() {
               onChange={(e) => setOnePerChain(e.target.checked)}
               className="w-5 h-5 accent-[#15803D] rounded"
             />
-            <span>🏪 סניף אחד זול מכל רשת</span>
+            <span>🏪 הסניף הקרוב מכל רשת</span>
           </label>
 
           <label className="min-h-[48px] px-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-2.5 cursor-pointer select-none text-base font-medium text-slate-800">
@@ -329,15 +384,15 @@ export default function ProductSearchPage() {
           <div className="flex items-center justify-between gap-2 flex-wrap px-1">
             <h2 className="text-lg font-extrabold text-slate-900">
               {onePerChain && data.results.length > displayedResults.length
-                ? `מציג ${displayedResults.length} רשתות (מתוך ${data.results.length} סניפים)`
+                ? `מציג ${displayedResults.length} רשתות (הסניף הקרוב בכל רשת מתוך ${data.results.length} סניפים)`
                 : `נמצאו ${displayedResults.length} סניפים`}
               {!hasMixedBarcodes && data.matched_product
                 ? ` עבור "${data.matched_product.canonical_name}"`
                 : ""}
             </h2>
-            {data.cheapest_price !== null && (
+            {displayedCheapestPrice !== null && (
               <span className="text-base font-bold text-[#15803D]">
-                המחיר הזול ביותר: {formatNis(data.cheapest_price)}
+                המחיר הזול ביותר: {formatNis(displayedCheapestPrice)}
               </span>
             )}
           </div>
@@ -439,6 +494,7 @@ export default function ProductSearchPage() {
                 itemCode: selectedItem.item_code,
                 productName: selectedItem.item_name,
                 cachedImageUrl: selectedItem.image_url,
+                storeDbId: selectedItem.store_db_id,
                 chainName: selectedItem.chain_name,
                 storeName: selectedItem.store_name,
                 address: selectedItem.address,
@@ -457,6 +513,9 @@ export default function ProductSearchPage() {
               } satisfies ProductModalData)
             : null
         }
+        userLocation={location}
+        radiusKm={radiusKm}
+        includeClub={includeClub}
         onClose={() => setSelectedItem(null)}
         onAddToList={selectedItem ? () => handleAddToList(selectedItem) : undefined}
         onCompareBarcode={

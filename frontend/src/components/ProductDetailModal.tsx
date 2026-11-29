@@ -1,21 +1,26 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Barcode,
   Calendar,
+  Loader2,
   MapPin,
   Navigation,
   Plus,
+  Search,
   Sparkles,
+  Store,
   Tag,
   X,
 } from "lucide-react";
 import {
+  api,
   formatNis,
   formatRelativeDate,
   googleMapsUrl,
   wazeUrl,
+  type ProductSearchResultItem,
   type PromoSummary,
 } from "@/lib/api";
 import { ProductImage } from "@/components/ProductImage";
@@ -24,6 +29,7 @@ export interface ProductModalData {
   itemCode: string;
   productName: string;
   cachedImageUrl?: string | null;
+  storeDbId?: number | null;
   chainName?: string | null;
   storeName?: string | null;
   address?: string | null;
@@ -52,19 +58,80 @@ export interface ProductModalData {
 
 interface Props {
   data: ProductModalData | null;
+  userLocation?: { lat: number | null; lng: number | null } | null;
+  radiusKm?: number | null;
+  includeClub?: boolean;
   onClose: () => void;
   onAddToList?: () => void;
   onCompareBarcode?: () => void;
 }
 
+const storesCache = new Map<string, ProductSearchResultItem[]>();
+
+function searchItemToModalData(
+  item: ProductSearchResultItem,
+  fallbackImageUrl?: string | null
+): ProductModalData {
+  return {
+    itemCode: item.item_code,
+    productName: item.item_name,
+    cachedImageUrl: item.image_url ?? fallbackImageUrl ?? null,
+    storeDbId: item.store_db_id,
+    chainName: item.chain_name,
+    storeName: item.store_name,
+    address: item.address,
+    city: item.city,
+    distanceKm: item.distance_km,
+    lat: item.lat,
+    lng: item.lng,
+    regularPrice: item.regular_price,
+    effectivePrice: item.effective_price,
+    unitPrice: item.unit_price,
+    updatedAt: item.updated_at,
+    appliedPromo: item.applied_promo,
+    availablePromos: item.available_promos,
+    isFavorite: item.is_favorite,
+    isCheapest: item.is_cheapest,
+  };
+}
+
 export function ProductDetailModal({
   data,
+  userLocation = null,
+  radiusKm = null,
+  includeClub = true,
   onClose,
   onAddToList,
   onCompareBarcode,
 }: Props) {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [selectedStoreOverride, setSelectedStoreOverride] = useState<ProductModalData | null>(null);
+  const [allStores, setAllStores] = useState<ProductSearchResultItem[]>([]);
+  const [storesLoading, setStoresLoading] = useState(false);
+  const [storesError, setStoresError] = useState<string | null>(null);
+  const [storeSort, setStoreSort] = useState<"distance" | "price">(
+    userLocation?.lat != null && userLocation?.lng != null ? "distance" : "price"
+  );
+  const [onlyWithinRadius, setOnlyWithinRadius] = useState(false);
+  const [storeFilter, setStoreFilter] = useState("");
+  const [visibleStoreCount, setVisibleStoreCount] = useState(20);
+
+  const activeData = selectedStoreOverride || data;
+  const itemCodeKey = data?.itemCode ?? null;
+  const storeDbIdKey = data?.storeDbId ?? null;
+  const userLat = userLocation?.lat ?? null;
+  const userLng = userLocation?.lng ?? null;
+
   useEffect(() => {
-    if (!data) return;
+    setSelectedStoreOverride(null);
+    setStoreFilter("");
+    setOnlyWithinRadius(false);
+    setVisibleStoreCount(20);
+    setStoreSort(userLat !== null && userLng !== null ? "distance" : "price");
+  }, [itemCodeKey, storeDbIdKey, userLat, userLng]);
+
+  useEffect(() => {
+    if (!itemCodeKey) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
@@ -75,63 +142,167 @@ export function ProductDetailModal({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [data, onClose]);
+  }, [itemCodeKey, onClose]);
 
-  if (!data) return null;
+  useEffect(() => {
+    if (!itemCodeKey) {
+      setAllStores([]);
+      setStoresLoading(false);
+      setStoresError(null);
+      return;
+    }
+
+    const latKey = userLat !== null ? userLat.toFixed(4) : "none";
+    const lngKey = userLng !== null ? userLng.toFixed(4) : "none";
+    const cacheKey = `${itemCodeKey}|${latKey}|${lngKey}|${includeClub ? "1" : "0"}`;
+    const cached = storesCache.get(cacheKey);
+    if (cached) {
+      setAllStores(cached);
+      setStoresLoading(false);
+      setStoresError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setStoresLoading(true);
+    setStoresError(null);
+    setAllStores([]);
+
+    api
+      .searchProducts({
+        item_code: itemCodeKey,
+        lat: userLat ?? undefined,
+        lng: userLng ?? undefined,
+        radius_km: null,
+        include_club: includeClub,
+        prioritize_favorites: false,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        storesCache.set(cacheKey, res.results);
+        setAllStores(res.results);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setStoresError("לא ניתן לטעון כרגע את רשימת כל הסניפים");
+      })
+      .finally(() => {
+        if (!cancelled) setStoresLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [itemCodeKey, includeClub, userLat, userLng]);
+
+  const { filteredStores, withinRadiusCount, cheapestAcrossAllStores, hasAnyDistance } =
+    useMemo(() => {
+      const q = storeFilter.trim().toLowerCase();
+      let minPrice = Infinity;
+      let anyDist = false;
+      let inRadius = 0;
+
+      for (const s of allStores) {
+        if (s.effective_price < minPrice) minPrice = s.effective_price;
+        if (s.distance_km !== null) {
+          anyDist = true;
+          if (radiusKm !== null && s.distance_km <= radiusKm) {
+            inRadius += 1;
+          }
+        }
+      }
+
+      const list = allStores.filter((s) => {
+        if (onlyWithinRadius && radiusKm !== null) {
+          if (s.distance_km === null || s.distance_km > radiusKm) return false;
+        }
+        if (q) {
+          const hay = `${s.chain_name} ${s.store_name} ${s.city || ""} ${s.address || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      list.sort((a, b) => {
+        if (storeSort === "distance") {
+          const da = a.distance_km ?? 999999;
+          const db = b.distance_km ?? 999999;
+          if (da !== db) return da - db;
+          if (a.effective_price !== b.effective_price) return a.effective_price - b.effective_price;
+          return a.store_db_id - b.store_db_id;
+        }
+        if (a.effective_price !== b.effective_price) return a.effective_price - b.effective_price;
+        const da = a.distance_km ?? 999999;
+        const db = b.distance_km ?? 999999;
+        if (da !== db) return da - db;
+        return a.store_db_id - b.store_db_id;
+      });
+
+      return {
+        filteredStores: list,
+        withinRadiusCount: inRadius,
+        cheapestAcrossAllStores: Number.isFinite(minPrice) ? minPrice : null,
+        hasAnyDistance: anyDist,
+      };
+    }, [allStores, onlyWithinRadius, radiusKm, storeFilter, storeSort]);
+
+  if (!activeData) return null;
 
   const computedSavings =
-    data.savingsNis !== undefined && data.savingsNis !== null
-      ? data.savingsNis
-      : Math.max(0, Number((data.regularPrice - data.effectivePrice).toFixed(2)));
-  const hasDiscount = computedSavings > 0.009 && data.effectivePrice < data.regularPrice;
+    activeData.savingsNis !== undefined && activeData.savingsNis !== null
+      ? activeData.savingsNis
+      : Math.max(0, Number((activeData.regularPrice - activeData.effectivePrice).toFixed(2)));
+  const hasDiscount = computedSavings > 0.009 && activeData.effectivePrice < activeData.regularPrice;
   const computedDiscountPct =
-    data.discountPct !== undefined && data.discountPct !== null
-      ? Math.round(data.discountPct)
-      : hasDiscount && data.regularPrice > 0
-        ? Math.round((computedSavings / data.regularPrice) * 100)
+    activeData.discountPct !== undefined && activeData.discountPct !== null
+      ? Math.round(activeData.discountPct)
+      : hasDiscount && activeData.regularPrice > 0
+        ? Math.round((computedSavings / activeData.regularPrice) * 100)
         : 0;
 
-  const extraPromos = (data.availablePromos || []).filter(
-    (p) => !data.appliedPromo?.promotion_id || p.promotion_id !== data.appliedPromo.promotion_id
+  const extraPromos = (activeData.availablePromos || []).filter(
+    (p) => !activeData.appliedPromo?.promotion_id || p.promotion_id !== activeData.appliedPromo.promotion_id
   );
-  const hasAnyPromo = Boolean(data.appliedPromo) || extraPromos.length > 0;
+  const hasAnyPromo = Boolean(activeData.appliedPromo) || extraPromos.length > 0;
+  const visibleStores = filteredStores.slice(0, visibleStoreCount);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`פרטי מוצר: ${data.productName}`}
+      aria-label={`פרטי מוצר: ${activeData.productName}`}
       className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-5"
+        ref={scrollContainerRef}
+        className="w-full sm:max-w-xl max-h-[92vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-5"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Header + Close Button */}
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-1.5 flex-wrap">
-              {data.isCheapest && (
+              {activeData.isCheapest && (
                 <span className="px-2.5 py-0.5 rounded-full bg-[#15803D] text-white text-xs font-extrabold">
                   הכי זול!
                 </span>
               )}
-              {data.isFavorite && (
+              {activeData.isFavorite && (
                 <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-xs font-extrabold">
                   ⭐ סניף מועדף
                 </span>
               )}
-              {data.chainName && (
+              {activeData.chainName && (
                 <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 text-xs font-bold">
-                  {data.chainName}
+                  {activeData.chainName}
                 </span>
               )}
             </div>
             <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 leading-snug">
-              {data.productName}
+              {activeData.productName}
             </h2>
-            <p className="text-xs text-slate-500">ברקוד: {data.itemCode}</p>
+            <p className="text-xs text-slate-500">ברקוד: {activeData.itemCode}</p>
           </div>
 
           <button
@@ -147,9 +318,9 @@ export function ProductDetailModal({
         {/* Large High-Resolution Product Image Showcase */}
         <div className="flex justify-center bg-slate-50 rounded-2xl border border-slate-200 p-4">
           <ProductImage
-            itemCode={data.itemCode}
-            alt={data.productName}
-            cachedImageUrl={data.cachedImageUrl}
+            itemCode={activeData.itemCode}
+            alt={activeData.productName}
+            cachedImageUrl={activeData.cachedImageUrl}
             size="xl"
             highRes
           />
@@ -163,17 +334,17 @@ export function ProductDetailModal({
             </div>
             <div className="flex items-baseline gap-2.5">
               <span className="text-3xl sm:text-4xl font-extrabold text-[#15803D]">
-                {formatNis(data.effectivePrice)}
+                {formatNis(activeData.effectivePrice)}
               </span>
               {hasDiscount && (
                 <span className="text-lg text-slate-400 line-through font-bold">
-                  {formatNis(data.regularPrice)}
+                  {formatNis(activeData.regularPrice)}
                 </span>
               )}
             </div>
-            {data.unitPrice !== null && data.unitPrice !== undefined && (
+            {activeData.unitPrice !== null && activeData.unitPrice !== undefined && (
               <div className="text-xs text-slate-600 mt-0.5">
-                מחיר ליחידת מידה: {formatNis(data.unitPrice)}
+                מחיר ליחידת מידה: {formatNis(activeData.unitPrice)}
               </div>
             )}
           </div>
@@ -199,33 +370,33 @@ export function ProductDetailModal({
 
           {hasAnyPromo ? (
             <div className="space-y-2">
-              {data.appliedPromo && (
+              {activeData.appliedPromo && (
                 <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-3.5 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-900 bg-amber-200/80 px-2.5 py-0.5 rounded-full">
                       <Sparkles className="w-3.5 h-3.5" />
                       מבצע מופעל
                     </span>
-                    {data.appliedPromo.club_only && (
+                    {activeData.appliedPromo.club_only && (
                       <span className="px-2.5 py-0.5 rounded-full bg-slate-900 text-white text-xs font-bold">
                         מבצע מועדון לקוחות
                       </span>
                     )}
                   </div>
                   <p className="text-base font-extrabold text-amber-950">
-                    {data.appliedPromo.description || "מבצע פעיל"}
+                    {activeData.appliedPromo.description || "מבצע פעיל"}
                   </p>
                   <div className="flex flex-wrap gap-3 text-xs font-semibold text-amber-900">
-                    {data.appliedPromo.min_qty && data.appliedPromo.min_qty > 1 && (
-                      <span>כמות מינימלית: {data.appliedPromo.min_qty} יח&apos;</span>
+                    {activeData.appliedPromo.min_qty && activeData.appliedPromo.min_qty > 1 && (
+                      <span>כמות מינימלית: {activeData.appliedPromo.min_qty} יח&apos;</span>
                     )}
-                    {data.appliedPromo.max_qty && (
-                      <span>עד {data.appliedPromo.max_qty} יח&apos;</span>
+                    {activeData.appliedPromo.max_qty && (
+                      <span>עד {activeData.appliedPromo.max_qty} יח&apos;</span>
                     )}
-                    {data.appliedPromo.end_date && (
+                    {activeData.appliedPromo.end_date && (
                       <span className="inline-flex items-center gap-1">
                         <Calendar className="w-3.5 h-3.5" />
-                        בתוקף עד: {formatRelativeDate(data.appliedPromo.end_date)}
+                        בתוקף עד: {formatRelativeDate(activeData.appliedPromo.end_date)}
                       </span>
                     )}
                   </div>
@@ -267,26 +438,26 @@ export function ProductDetailModal({
         </div>
 
         {/* Store Location Info */}
-        {(data.storeName || data.address || data.city) && (
+        {(activeData.storeName || activeData.address || activeData.city) && (
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-1">
             <div className="font-extrabold text-slate-900 text-base">
-              {data.chainName ? `${data.chainName} — ` : ""}
-              {data.storeName}
+              {activeData.chainName ? `${activeData.chainName} — ` : ""}
+              {activeData.storeName}
             </div>
-            {(data.address || data.city) && (
+            {(activeData.address || activeData.city) && (
               <div className="text-sm text-slate-600 flex items-center gap-1.5">
                 <MapPin className="w-4 h-4 text-[#15803D] shrink-0" />
-                <span>{[data.address, data.city].filter(Boolean).join(", ")}</span>
-                {data.distanceKm !== null && data.distanceKm !== undefined && (
+                <span>{[activeData.address, activeData.city].filter(Boolean).join(", ")}</span>
+                {activeData.distanceKm !== null && activeData.distanceKm !== undefined && (
                   <span className="font-bold text-slate-700">
-                    · {data.distanceKm.toFixed(1)} ק&quot;מ
+                    · {activeData.distanceKm.toFixed(1)} ק&quot;מ
                   </span>
                 )}
               </div>
             )}
-            {data.updatedAt && (
+            {activeData.updatedAt && (
               <div className="text-xs text-slate-400">
-                עודכן: {formatRelativeDate(data.updatedAt)}
+                עודכן: {formatRelativeDate(activeData.updatedAt)}
               </div>
             )}
           </div>
@@ -322,26 +493,272 @@ export function ProductDetailModal({
             </button>
           )}
 
-          {data.lat !== null && data.lat !== undefined && data.lng !== null && data.lng !== undefined && (
-            <>
-              <a
-                href={wazeUrl(data.lat, data.lng)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[50px] px-3.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-sm font-bold inline-flex items-center gap-1.5"
-              >
-                <Navigation className="w-4 h-4" />
-                <span>Waze</span>
-              </a>
-              <a
-                href={googleMapsUrl(data.lat, data.lng)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[50px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-sm font-bold inline-flex items-center"
-              >
-                <span>Maps</span>
-              </a>
-            </>
+          {activeData.lat !== null &&
+            activeData.lat !== undefined &&
+            activeData.lng !== null &&
+            activeData.lng !== undefined && (
+              <>
+                <a
+                  href={wazeUrl(activeData.lat, activeData.lng)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[50px] px-3.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-sm font-bold inline-flex items-center gap-1.5"
+                >
+                  <Navigation className="w-4 h-4" />
+                  <span>Waze</span>
+                </a>
+                <a
+                  href={googleMapsUrl(activeData.lat, activeData.lng)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[50px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-sm font-bold inline-flex items-center"
+                >
+                  <span>Maps</span>
+                </a>
+              </>
+            )}
+        </div>
+
+        {/* All Stores Carrying This Exact Item */}
+        <div className="pt-3 border-t border-slate-200 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h3 className="text-sm sm:text-base font-extrabold text-slate-800 flex items-center gap-1.5">
+              <Store className="w-4 h-4 text-[#15803D]" />
+              <span>
+                כל הסניפים שבהם המוצר קיים
+                {!storesLoading && allStores.length > 0 ? ` (${filteredStores.length})` : ""}
+              </span>
+            </h3>
+
+            {!storesLoading && allStores.length > 1 && (
+              <div className="flex items-center gap-1.5">
+                {hasAnyDistance && (
+                  <button
+                    type="button"
+                    onClick={() => setStoreSort("distance")}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                      storeSort === "distance"
+                        ? "bg-[#15803D] text-white"
+                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                    }`}
+                  >
+                    לפי מרחק
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStoreSort("price")}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    storeSort === "price"
+                      ? "bg-[#15803D] text-white"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                  }`}
+                >
+                  לפי מחיר
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Radius Scope Pill + Quick Search Filter */}
+          {!storesLoading && allStores.length > 0 && (
+            <div className="flex flex-col sm:flex-row gap-2">
+              {radiusKm !== null && hasAnyDistance && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOnlyWithinRadius(false);
+                      setVisibleStoreCount(20);
+                    }}
+                    className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition-colors ${
+                      !onlyWithinRadius
+                        ? "bg-slate-900 text-white"
+                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                    }`}
+                  >
+                    כל הארץ ({allStores.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOnlyWithinRadius(true);
+                      setVisibleStoreCount(20);
+                    }}
+                    className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition-colors ${
+                      onlyWithinRadius
+                        ? "bg-slate-900 text-white"
+                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                    }`}
+                  >
+                    עד {radiusKm} ק&quot;מ ({withinRadiusCount})
+                  </button>
+                </div>
+              )}
+
+              {allStores.length > 6 && (
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={storeFilter}
+                    onChange={(e) => {
+                      setStoreFilter(e.target.value);
+                      setVisibleStoreCount(20);
+                    }}
+                    placeholder="סנן לפי רשת, סניף או עיר..."
+                    className="w-full min-h-[40px] pr-9 pl-3 rounded-xl border border-slate-300 focus:border-[#15803D] focus:outline-none text-sm"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {storesLoading ? (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex items-center justify-center gap-2 text-sm font-semibold text-slate-600">
+              <Loader2 className="w-4 h-4 animate-spin text-[#15803D]" />
+              <span>טוען את כל הסניפים שבהם המוצר קיים...</span>
+            </div>
+          ) : storesError ? (
+            <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-sm font-semibold text-red-700">
+              {storesError}
+            </div>
+          ) : filteredStores.length === 0 ? (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-sm text-slate-600 font-medium text-center">
+              {storeFilter || onlyWithinRadius
+                ? "לא נמצאו סניפים תואמים לסינון הנוכחי."
+                : "לא נמצאו סניפים נוספים עבור מוצר זה."}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-xs text-slate-500">
+                לחצו על סניף מהרשימה כדי להציג את המחיר והמבצעים שלו למעלה
+              </p>
+              <ul className="space-y-1.5 max-h-72 overflow-y-auto pl-1">
+                {visibleStores.map((st) => {
+                  const isSelectedStore =
+                    activeData.storeDbId !== null &&
+                    activeData.storeDbId !== undefined &&
+                    st.store_db_id === activeData.storeDbId;
+                  const isStoreCheapest =
+                    cheapestAcrossAllStores !== null &&
+                    st.effective_price === cheapestAcrossAllStores;
+                  const hasStorePromo =
+                    Boolean(st.applied_promo) || st.available_promos.length > 0;
+                  const hasStoreDiscount = st.effective_price < st.regular_price;
+
+                  return (
+                    <li key={st.store_db_id}>
+                      <div
+                        className={`rounded-xl border p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                          isSelectedStore
+                            ? "bg-emerald-50/80 border-[#15803D] ring-1 ring-[#15803D]"
+                            : "bg-slate-50/70 hover:bg-slate-100/80 border-slate-200"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedStoreOverride(
+                              searchItemToModalData(st, activeData.cachedImageUrl)
+                            );
+                            scrollContainerRef.current?.scrollTo({
+                              top: 0,
+                              behavior: "smooth",
+                            });
+                          }}
+                          className="flex-1 min-w-0 text-right flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-extrabold text-slate-900 text-sm truncate">
+                                {st.chain_name} — {st.store_name}
+                              </span>
+                              {isSelectedStore && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#15803D] text-white text-[10px] font-extrabold">
+                                  מוצג כעת
+                                </span>
+                              )}
+                              {isStoreCheapest && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-[#15803D] text-[10px] font-extrabold">
+                                  הכי זול
+                                </span>
+                              )}
+                              {st.is_favorite && (
+                                <span className="text-xs" aria-label="סניף מועדף">
+                                  ⭐
+                                </span>
+                              )}
+                              {hasStorePromo && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                  <Tag className="w-2.5 h-2.5 text-[#D97706]" />
+                                  מבצע
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-slate-500 truncate">
+                              {[st.address, st.city].filter(Boolean).join(", ")}
+                              {st.distance_km !== null && (
+                                <span className="font-bold text-slate-700">
+                                  {st.address || st.city ? " · " : ""}
+                                  {st.distance_km.toFixed(1)} ק&quot;מ
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 text-left">
+                            <div
+                              className={`text-base font-extrabold ${
+                                isStoreCheapest ? "text-[#15803D]" : "text-slate-900"
+                              }`}
+                            >
+                              {formatNis(st.effective_price)}
+                            </div>
+                            {hasStoreDiscount && (
+                              <div className="text-[11px] text-slate-400 line-through font-semibold">
+                                {formatNis(st.regular_price)}
+                              </div>
+                            )}
+                          </div>
+                        </button>
+
+                        {st.lat !== null && st.lng !== null && (
+                          <a
+                            href={wazeUrl(st.lat, st.lng)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`נווט עם Waze אל ${st.chain_name} ${st.store_name}`}
+                            className="w-9 h-9 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 flex items-center justify-center shrink-0"
+                          >
+                            <Navigation className="w-4 h-4" />
+                          </a>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+
+              {filteredStores.length > visibleStoreCount && (
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleStoreCount((c) => c + 30)}
+                    className="min-h-[42px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition-colors"
+                  >
+                    הצג עוד ({filteredStores.length - visibleStoreCount} נוספים)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleStoreCount(filteredStores.length)}
+                    className="min-h-[42px] px-4 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-[#15803D] text-xs sm:text-sm font-bold transition-colors"
+                  >
+                    הצג הכל ({filteredStores.length})
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>

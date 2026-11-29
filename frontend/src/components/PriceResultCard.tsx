@@ -63,7 +63,7 @@ export function PriceResultCard({
           </span>
           {extraBranchesInChain > 0 && (
             <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[#15803D] text-xs font-bold">
-              הזול מבין {extraBranchesInChain + 1} סניפים ברשת
+              הקרוב מבין {extraBranchesInChain + 1} סניפים ברשת
             </span>
           )}
         </div>
@@ -117,7 +117,7 @@ export function PriceResultCard({
                 </p>
               )}
               <p className="text-xs text-slate-400">
-                עודכן: {formatRelativeDate(item.updated_at)} · ברקוד: {item.item_code} · לחץ לפרטים ותמונה
+                עודכן: {formatRelativeDate(item.updated_at)} · ברקוד: {item.item_code} · לחץ לתמונה, מבצעים וכל הסניפים
               </p>
             </div>
           </div>

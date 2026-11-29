@@ -326,6 +326,7 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
                           data: {
                             itemCode: deal.item_code,
                             productName: deal.product_name,
+                            storeDbId: branch.store_db_id,
                             chainName: branch.chain_name,
                             storeName: branch.store_name,
                             address: branch.address,
@@ -487,6 +488,7 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
                             data: {
                               itemCode: deal.item_code,
                               productName: deal.product_name,
+                              storeDbId: branchData.store.store_db_id,
                               chainName: branchData.store.chain_name,
                               storeName: branchData.store.store_name,
                               address: branchData.store.address,
@@ -576,6 +578,9 @@ export function BranchPromotionsView({ location, radiusKm }: Props) {
 
       <ProductDetailModal
         data={modalEntry?.data || null}
+        userLocation={location}
+        radiusKm={radiusKm}
+        includeClub={includeClub}
         onClose={() => setModalEntry(null)}
         onAddToList={modalEntry ? () => handleAddPromoToList(modalEntry.deal) : undefined}
       />

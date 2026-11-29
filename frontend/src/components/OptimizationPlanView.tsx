@@ -317,6 +317,7 @@ export function OptimizationPlanView({
                     setModalData({
                       itemCode: item.matched_item_code,
                       productName: item.matched_name || item.label,
+                      storeDbId: store.store_db_id,
                       chainName: store.chain_name,
                       storeName: store.store_name,
                       address: store.address,
@@ -417,7 +418,13 @@ export function OptimizationPlanView({
         </div>
       )}
 
-      <ProductDetailModal data={modalData} onClose={() => setModalData(null)} />
+      <ProductDetailModal
+        data={modalData}
+        userLocation={location}
+        radiusKm={radiusKm}
+        includeClub={includeClub}
+        onClose={() => setModalData(null)}
+      />
     </section>
   );
 }
